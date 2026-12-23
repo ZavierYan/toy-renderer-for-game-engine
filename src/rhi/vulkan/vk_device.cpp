@@ -479,9 +479,14 @@ bool VulkanRhiDevice::CreateLogicalDevice() {
     vk12.bufferDeviceAddress = VK_TRUE;
     vk12.drawIndirectCount = VK_TRUE;
 
+    VkPhysicalDeviceVulkan11Features vk11{};
+    vk11.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
+    vk11.pNext = &vk12;
+    vk11.shaderDrawParameters = VK_TRUE;
+
     VkPhysicalDeviceFeatures2 features2{};
     features2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
-    features2.pNext = &vk12;
+    features2.pNext = &vk11;
     features2.features.multiDrawIndirect = VK_TRUE;
     features2.features.samplerAnisotropy = samplerAnisotropyEnabled_ ? VK_TRUE : VK_FALSE;
 

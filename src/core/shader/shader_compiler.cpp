@@ -17,7 +17,7 @@ namespace renderer {
 namespace {
 
 constexpr uint32_t kCacheFileMagic = 0x53434831u; // 'SCH1'
-constexpr uint32_t kCacheFileVersion = 1u;
+constexpr uint32_t kCacheFileVersion = 3u;
 
 constexpr std::string_view kErrorFallbackSlangSource = R"SLANG(
 struct ErrorVsIn {
@@ -510,13 +510,13 @@ ShaderReflection ExtractReflection(
                 }
             }
 
-            slang::VariableLayoutReflection* elemVarLayout = typeLayout->getElementVarLayout();
             slang::TypeLayoutReflection* elemTypeLayout = typeLayout->getElementTypeLayout();
-
+            // Slang's ParameterBlock element field DescriptorTableSlot offsets already account for
+            // any implicit container uniform buffer at binding 0 within the ParameterBlock's space.
             uint32_t baseBinding = 0u;
-            if (elemVarLayout != nullptr) {
+            if (auto* containerVar = typeLayout->getContainerVarLayout()) {
                 baseBinding = static_cast<uint32_t>(
-                    elemVarLayout->getOffset(slang::ParameterCategory::DescriptorTableSlot));
+                    containerVar->getOffset(slang::ParameterCategory::DescriptorTableSlot));
             }
 
             if (elemTypeLayout != nullptr) {
@@ -910,6 +910,12 @@ ShaderCompileResult ShaderCompiler::Compile(const ShaderCompileRequest& request)
     emitSpirvDirectly.value.kind = slang::CompilerOptionValueKind::Int;
     emitSpirvDirectly.value.intValue0 = 1;
     compilerOptions.push_back(emitSpirvDirectly);
+
+    slang::CompilerOptionEntry useEntryPointName{};
+    useEntryPointName.name = slang::CompilerOptionName::VulkanUseEntryPointName;
+    useEntryPointName.value.kind = slang::CompilerOptionValueKind::Int;
+    useEntryPointName.value.intValue0 = 1;
+    compilerOptions.push_back(useEntryPointName);
 
     targetDesc.compilerOptionEntries = compilerOptions.data();
     targetDesc.compilerOptionEntryCount = static_cast<uint32_t>(compilerOptions.size());
