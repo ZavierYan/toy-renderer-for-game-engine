@@ -297,6 +297,12 @@ add_library(renderer_core STATIC
     src/core/graph/frame_arena.cpp
     src/core/graph/pass_builder.cpp
     src/core/graph/render_graph.cpp
+    src/core/shader/shader_reflection.cpp
+    src/core/shader/shader_compiler.cpp
+    src/core/shader/shader_program.cpp
+    src/core/shader/material.cpp
+    src/core/shader/material_instance.cpp
+    src/core/shader/pipeline_cache.cpp
 )
 
 target_include_directories(renderer_core
@@ -347,6 +353,7 @@ add_executable(renderer_tests
     tests/test_isolation.cpp
     tests/test_frame_lifecycle.cpp
     tests/test_render_graph.cpp
+    tests/test_shader_material.cpp
 )
 
 target_link_libraries(renderer_tests
