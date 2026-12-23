@@ -377,3 +377,102 @@ TEST_CASE("RenderGraph auto-wraps passes with Debug Labels and GpuProfiler scope
     device.DestroyTimelineSemaphore(timeline);
     CHECK(device.GetLiveResourceCount() == 0u);
 }
+
+TEST_CASE("Parallel RenderGraph::Execute records deterministic GpuProfiler scopes and guards worker command lists") {
+    NullRhiDevice device;
+    DeviceCapabilities caps = device.GetCapabilities();
+    caps.supportsTimestampQueries = true;
+    caps.timestampPeriodNs = 1000.0f;
+    device.SetCapabilitiesForTesting(caps);
+
+    class MultiWorkerScheduler final : public TaskScheduler {
+    public:
+        explicit MultiWorkerScheduler(uint32_t workers) : workerCount_(workers) {}
+        void ParallelFor(uint32_t count, const ParallelForFn& fn) override {
+            for (uint32_t i = 0u; i < count; ++i) {
+                fn(i, i % workerCount_);
+            }
+        }
+        [[nodiscard]] uint32_t GetWorkerCount() const noexcept override { return workerCount_; }
+    private:
+        uint32_t workerCount_ = 2u;
+    };
+
+    MultiWorkerScheduler twoWorkers(2u);
+    auto pool0 = device.CreateCommandPool(QueueType::Graphics);
+    auto pool1 = device.CreateCommandPool(QueueType::Graphics);
+    const TimelineSemaphoreHandle timeline = device.CreateTimelineSemaphore(0u);
+
+    {
+        GpuProfiler profiler(device, GpuProfilerConfig{
+            .framesInFlight = 2u,
+            .maxTimestampsPerFrame = 64u,
+            .enabled = true,
+        });
+        RenderGraph graph(device, nullptr, &twoWorkers);
+
+        struct EmptyData {};
+        for (uint64_t frame = 1u; frame <= 3u; ++frame) {
+            const uint32_t slot = static_cast<uint32_t>((frame - 1u) % 2u);
+            pool0->Reset();
+            pool1->Reset();
+            RhiCommandList* cmd0 = pool0->AllocateCommandList();
+            RhiCommandList* cmd1 = pool1->AllocateCommandList();
+
+            graph.Reset();
+            (void)graph.AddPass<EmptyData>(
+                "ParallelPassA",
+                QueueType::Graphics,
+                [](PassBuilder& b, EmptyData&) { b.SetSideEffect(true); },
+                [](const EmptyData&, const RenderGraphContext&, RhiCommandList& c) { c.Draw(3u, 1u); });
+            (void)graph.AddPass<EmptyData>(
+                "ParallelPassB",
+                QueueType::Graphics,
+                [](PassBuilder& b, EmptyData&) { b.SetSideEffect(true); },
+                [](const EmptyData&, const RenderGraphContext&, RhiCommandList& c) { c.Draw(6u, 1u); });
+            REQUIRE(graph.Compile());
+
+            cmd0->Begin();
+            cmd1->Begin();
+            profiler.BeginFrame(slot, frame, device.GetTimelineValue(timeline), *cmd0);
+
+            RhiCommandList* cmdLists[2] = {cmd0, cmd1};
+            graph.Execute(std::span<RhiCommandList*>(cmdLists, 2u), &profiler);
+
+            cmd0->End();
+            cmd1->End();
+
+            SubmitInfo submit{};
+            submit.commandLists = {cmd0, cmd1};
+            submit.signalTimelines.push_back(TimelineSubmitOp{timeline, frame});
+            device.Submit(submit);
+        }
+
+        // Frame 3 resolved slot 0 (Frame 1) -> both parallel passes must have non-zero GPU timings!
+        const auto& results = profiler.GetLastResults();
+        REQUIRE(results.size() == 2u);
+        CHECK(results[0].name == "ParallelPassA");
+        CHECK(results[0].durationMs == doctest::Approx(0.1));
+        CHECK(results[1].name == "ParallelPassB");
+        CHECK(results[1].durationMs == doctest::Approx(0.1));
+
+        // When workerCount > cmdCount (or cmdCount < passCount), Execute safely falls back to cmdLists[0].
+        MultiWorkerScheduler fourWorkers(4u);
+        graph.SetTaskScheduler(&fourWorkers);
+        pool0->Reset();
+        pool1->Reset();
+        RhiCommandList* cmd0 = pool0->AllocateCommandList();
+        RhiCommandList* cmd1 = pool1->AllocateCommandList();
+        cmd0->Begin();
+        cmd1->Begin();
+        RhiCommandList* cmdLists[2] = {cmd0, cmd1};
+        graph.Execute(std::span<RhiCommandList*>(cmdLists, 2u), &profiler);
+        cmd0->End();
+        cmd1->End();
+        CHECK(cmd0->GetStats().drawCalls == 2u);
+        CHECK(cmd1->GetStats().drawCalls == 0u);
+    }
+
+    device.DestroyTimelineSemaphore(timeline);
+    CHECK(device.GetLiveResourceCount() == 0u);
+}

@@ -152,6 +152,65 @@ void GpuProfiler::EndPass(rhi::RhiCommandList& cmd, uint32_t scopeIndex) {
     }
 }
 
+uint32_t GpuProfiler::ReservePassScope(std::string_view passName) {
+    if (!active_ || activeSlotIndex_ >= slots_.size()) {
+        return kInvalidScope;
+    }
+
+    SlotState& slot = slots_[activeSlotIndex_];
+    if (slot.reservedQueries + 2u > maxTimestampsPerFrame_) {
+        if (!slot.overflowWarned) {
+            slot.overflowWarned = true;
+            EmitDiagnostic(
+                rhi::DiagnosticSeverity::Warn,
+                "GpuProfiler timestamp capacity (" + std::to_string(maxTimestampsPerFrame_) +
+                    ") exceeded; truncating remaining pass scopes for this frame");
+        }
+        return kInvalidScope;
+    }
+
+    slot.reservedQueries += 2u;
+    const uint32_t startQuery = slot.nextQueryIndex++;
+    const uint32_t endQuery = slot.nextQueryIndex++;
+
+    const uint32_t scopeIndex = static_cast<uint32_t>(slot.scopes.size());
+    slot.scopes.push_back(ScopeRecord{
+        .name = std::string(passName),
+        .startQuery = startQuery,
+        .endQuery = endQuery,
+        .depth = currentDepth_,
+    });
+    return scopeIndex;
+}
+
+void GpuProfiler::WriteReservedPassBegin(rhi::RhiCommandList& cmd, uint32_t scopeIndex) const {
+    if (!active_ || activeSlotIndex_ >= slots_.size() || scopeIndex == kInvalidScope) {
+        return;
+    }
+    const SlotState& slot = slots_[activeSlotIndex_];
+    if (scopeIndex >= slot.scopes.size()) {
+        return;
+    }
+    const ScopeRecord& scope = slot.scopes[scopeIndex];
+    if (scope.startQuery != kInvalidScope) {
+        cmd.WriteTimestamp(slot.queryPool, scope.startQuery);
+    }
+}
+
+void GpuProfiler::WriteReservedPassEnd(rhi::RhiCommandList& cmd, uint32_t scopeIndex) const {
+    if (!active_ || activeSlotIndex_ >= slots_.size() || scopeIndex == kInvalidScope) {
+        return;
+    }
+    const SlotState& slot = slots_[activeSlotIndex_];
+    if (scopeIndex >= slot.scopes.size()) {
+        return;
+    }
+    const ScopeRecord& scope = slot.scopes[scopeIndex];
+    if (scope.endQuery != kInvalidScope) {
+        cmd.WriteTimestamp(slot.queryPool, scope.endQuery);
+    }
+}
+
 void GpuProfiler::ResolveSlot(SlotState& slot) {
     slot.hasPendingResults = false;
     if (slot.nextQueryIndex == 0u || slot.scopes.empty()) {

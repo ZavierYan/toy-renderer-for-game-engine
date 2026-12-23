@@ -85,12 +85,101 @@ bool VulkanSwapchain::CreateSurface(const NativeWindowHandle& window) {
         return false;
     }
     return true;
+#elif defined(__APPLE__)
+    if (window.platform != NativeWindowPlatform::Cocoa || window.windowHandle == nullptr) {
+        device_.EmitDiagnostic(
+            DiagnosticSubsystem::Rhi,
+            DiagnosticSeverity::Error,
+            "VulkanSwapchain::CreateSurface requires a valid Cocoa CAMetalLayer handle");
+        return false;
+    }
+#if defined(VK_USE_PLATFORM_METAL_EXT)
+    VkMetalSurfaceCreateInfoEXT createInfo{};
+    createInfo.sType = VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT;
+    createInfo.pLayer = window.windowHandle;
+    if (vkCreateMetalSurfaceEXT(device_.GetInstance(), &createInfo, nullptr, &surface_) != VK_SUCCESS) {
+        device_.EmitDiagnostic(
+            DiagnosticSubsystem::Rhi,
+            DiagnosticSeverity::Error,
+            "vkCreateMetalSurfaceEXT failed");
+        return false;
+    }
+    VkBool32 supported = VK_FALSE;
+    vkGetPhysicalDeviceSurfaceSupportKHR(
+        device_.GetPhysicalDevice(),
+        device_.GetQueueFamilyIndex(QueueType::Graphics),
+        surface_,
+        &supported);
+    return supported == VK_TRUE;
+#else
+    device_.EmitDiagnostic(
+        DiagnosticSubsystem::Rhi,
+        DiagnosticSeverity::Error,
+        "VK_EXT_metal_surface support not compiled into this build");
+    return false;
+#endif
+#elif defined(__linux__)
+    if (window.platform == NativeWindowPlatform::Xlib) {
+#if defined(VK_USE_PLATFORM_XLIB_KHR)
+        VkXlibSurfaceCreateInfoKHR createInfo{};
+        createInfo.sType = VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR;
+        createInfo.dpy = static_cast<Display*>(window.displayOrInstance);
+        createInfo.window = reinterpret_cast<Window>(window.windowHandle);
+        if (vkCreateXlibSurfaceKHR(device_.GetInstance(), &createInfo, nullptr, &surface_) != VK_SUCCESS) {
+            device_.EmitDiagnostic(
+                DiagnosticSubsystem::Rhi,
+                DiagnosticSeverity::Error,
+                "vkCreateXlibSurfaceKHR failed");
+            return false;
+        }
+#else
+        device_.EmitDiagnostic(
+            DiagnosticSubsystem::Rhi,
+            DiagnosticSeverity::Error,
+            "VK_KHR_xlib_surface support not compiled into this build");
+        return false;
+#endif
+    } else if (window.platform == NativeWindowPlatform::Wayland) {
+#if defined(VK_USE_PLATFORM_WAYLAND_KHR)
+        VkWaylandSurfaceCreateInfoKHR createInfo{};
+        createInfo.sType = VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR;
+        createInfo.display = static_cast<wl_display*>(window.displayOrInstance);
+        createInfo.surface = static_cast<wl_surface*>(window.windowHandle);
+        if (vkCreateWaylandSurfaceKHR(device_.GetInstance(), &createInfo, nullptr, &surface_) != VK_SUCCESS) {
+            device_.EmitDiagnostic(
+                DiagnosticSubsystem::Rhi,
+                DiagnosticSeverity::Error,
+                "vkCreateWaylandSurfaceKHR failed");
+            return false;
+        }
+#else
+        device_.EmitDiagnostic(
+            DiagnosticSubsystem::Rhi,
+            DiagnosticSeverity::Error,
+            "VK_KHR_wayland_surface support not compiled into this build");
+        return false;
+#endif
+    } else {
+        device_.EmitDiagnostic(
+            DiagnosticSubsystem::Rhi,
+            DiagnosticSeverity::Error,
+            "VulkanSwapchain::CreateSurface on Linux requires Xlib or Wayland window handle");
+        return false;
+    }
+
+    VkBool32 supported = VK_FALSE;
+    vkGetPhysicalDeviceSurfaceSupportKHR(
+        device_.GetPhysicalDevice(),
+        device_.GetQueueFamilyIndex(QueueType::Graphics),
+        surface_,
+        &supported);
+    return supported == VK_TRUE;
 #else
     (void)window;
     device_.EmitDiagnostic(
         DiagnosticSubsystem::Rhi,
         DiagnosticSeverity::Error,
-        "VulkanSwapchain::CreateSurface is only implemented for Win32 and Headless in this build");
+        "VulkanSwapchain::CreateSurface is not supported on this platform");
     return false;
 #endif
 }

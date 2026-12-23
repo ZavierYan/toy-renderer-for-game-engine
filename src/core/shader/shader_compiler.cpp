@@ -20,18 +20,49 @@ constexpr uint32_t kCacheFileMagic = 0x53434831u; // 'SCH1'
 constexpr uint32_t kCacheFileVersion = 3u;
 
 constexpr std::string_view kErrorFallbackSlangSource = R"SLANG(
-struct ErrorVsIn {
-    float3 position : POSITION;
+struct FrameUniforms {
+    float4x4 viewProj;
+    float4x4 invViewProj;
+    float4 cameraPosExposure;
+    float4 lightDirIntensity;
+    float4 lightColorAmbient;
+    float4 ambientColorPad;
 };
+
+struct ObjectData {
+    float4x4 worldMatrix;
+    float4x4 normalMatrix;
+};
+
+struct DrawPushConstants {
+    uint objectIndex;
+    uint _pad0;
+    uint _pad1;
+    uint _pad2;
+};
+
+struct GltfVertexInput {
+    float3 position : POSITION;
+    float3 normal   : NORMAL;
+    float4 tangent  : TANGENT;
+    float2 uv0      : TEXCOORD0;
+};
+
+[[vk::binding(0, 0)]] ConstantBuffer<FrameUniforms> gFrame;
+[[vk::binding(1, 0)]] StructuredBuffer<ObjectData> gObjects;
+
+[[vk::push_constant]] DrawPushConstants gDraw;
 
 struct ErrorVsOut {
     float4 clipPos : SV_Position;
 };
 
 [shader("vertex")]
-ErrorVsOut vsMain(ErrorVsIn input) {
+ErrorVsOut vsMain(GltfVertexInput input) {
     ErrorVsOut output;
-    output.clipPos = float4(input.position, 1.0);
+    ObjectData obj = gObjects[gDraw.objectIndex];
+    float4 worldPos = mul(obj.worldMatrix, float4(input.position, 1.0));
+    output.clipPos = mul(gFrame.viewProj, worldPos);
     return output;
 }
 

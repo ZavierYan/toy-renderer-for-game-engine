@@ -626,3 +626,79 @@ TEST_CASE("PipelineCache lazily creates and reuses pipelines by key and falls ba
 
     CHECK(device.GetLiveResourceCount() == 0u);
 }
+
+TEST_CASE("MaterialInstance::SetMat3 packs glm::mat3 with std140 16-byte column stride") {
+    constexpr std::string_view kMat3Shader = R"SLANG(
+struct Mat3Params {
+    float3x3 normalXform;
+    float4 color;
+};
+[[vk::binding(0, 2)]] ParameterBlock<Mat3Params> gMaterial;
+struct VsIn { float3 pos : POSITION; };
+struct VsOut { float4 clip : SV_Position; };
+[shader("vertex")] VsOut vsMain(VsIn i) { VsOut o; o.clip = float4(i.pos, 1.0); return o; }
+[shader("fragment")] float4 fsMain(VsOut i) : SV_Target0 {
+    float3 v = mul(gMaterial.normalXform, float3(1.0, 2.0, 3.0));
+    return float4(v, 1.0) * gMaterial.color;
+}
+)SLANG";
+
+    renderer::rhi::DiagnosticSink diagnostics;
+    renderer::ShaderCompiler compiler(renderer::ShaderCompilerConfig{
+        .enableDiskCache = false,
+        .diagnostics = &diagnostics,
+    });
+    const auto compiled = compiler.Compile(renderer::ShaderCompileRequest{
+        .name = "Mat3Std140Test",
+        .inlineSource = std::string(kMat3Shader),
+        .stages = {
+            {renderer::rhi::ShaderStage::Vertex, "vsMain"},
+            {renderer::rhi::ShaderStage::Fragment, "fsMain"},
+        },
+    });
+    INFO(compiled.diagnostics);
+    REQUIRE(compiled.success);
+
+    const auto* mat3Param = compiled.reflection.FindMaterialParam("normalXform");
+    REQUIRE(mat3Param != nullptr);
+    CHECK(mat3Param->type == renderer::ShaderValueType::Mat3);
+    CHECK(mat3Param->byteSize >= 44u);
+
+    renderer::rhi::NullRhiDevice device(renderer::rhi::DeviceDesc{.diagnostics = &diagnostics});
+    {
+        auto program = renderer::ShaderProgram::Create(device, compiled, &diagnostics);
+        REQUIRE(program != nullptr);
+        auto mat = std::make_shared<renderer::Material>("Mat3TestMat");
+        mat->SetShaderProgram(renderer::PassTag::MainForward, program);
+
+        renderer::MaterialInstance inst(device, mat, 1u, &diagnostics);
+        const glm::mat3 m(
+            glm::vec3(1.0f, 2.0f, 3.0f),
+            glm::vec3(4.0f, 5.0f, 6.0f),
+            glm::vec3(7.0f, 8.0f, 9.0f));
+        REQUIRE(inst.SetMat3("normalXform", m));
+        REQUIRE(inst.SetVec4("color", glm::vec4(0.25f, 0.5f, 0.75f, 1.0f)));
+        inst.SyncFrameSlot(0u);
+
+        const auto& shadow = inst.GetShadowBuffer();
+        REQUIRE(mat3Param->byteOffset + 48u <= shadow.size());
+
+        glm::vec4 cols[3]{};
+        std::memcpy(cols, shadow.data() + mat3Param->byteOffset, sizeof(cols));
+        CHECK(cols[0].x == doctest::Approx(1.0f));
+        CHECK(cols[0].y == doctest::Approx(2.0f));
+        CHECK(cols[0].z == doctest::Approx(3.0f));
+        CHECK(cols[0].w == doctest::Approx(0.0f));
+
+        CHECK(cols[1].x == doctest::Approx(4.0f));
+        CHECK(cols[1].y == doctest::Approx(5.0f));
+        CHECK(cols[1].z == doctest::Approx(6.0f));
+        CHECK(cols[1].w == doctest::Approx(0.0f));
+
+        CHECK(cols[2].x == doctest::Approx(7.0f));
+        CHECK(cols[2].y == doctest::Approx(8.0f));
+        CHECK(cols[2].z == doctest::Approx(9.0f));
+        CHECK(cols[2].w == doctest::Approx(0.0f));
+    }
+    CHECK(device.GetLiveResourceCount() == 0u);
+}

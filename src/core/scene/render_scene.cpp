@@ -39,6 +39,7 @@ uint64_t BuildDrawSortKey(
 } // namespace
 
 RenderObjectHandle RenderScene::AddObject(const RenderObjectDesc& desc) {
+    threadAffinity_.AssertOwnerThread("RenderScene::AddObject");
     RenderObjectEntry entry{};
     entry.name = desc.name;
     entry.mesh = desc.mesh;
@@ -50,6 +51,7 @@ RenderObjectHandle RenderScene::AddObject(const RenderObjectDesc& desc) {
 }
 
 bool RenderScene::RemoveObject(RenderObjectHandle handle) {
+    threadAffinity_.AssertOwnerThread("RenderScene::RemoveObject");
     return objects_.Release(handle);
 }
 
@@ -58,6 +60,7 @@ bool RenderScene::IsAlive(RenderObjectHandle handle) const noexcept {
 }
 
 bool RenderScene::SetWorldMatrix(RenderObjectHandle handle, const glm::mat4& worldMatrix) {
+    threadAffinity_.AssertOwnerThread("RenderScene::SetWorldMatrix");
     RenderObjectEntry* entry = objects_.Get(handle);
     if (entry == nullptr) {
         return false;
@@ -70,6 +73,7 @@ bool RenderScene::SetMaterialSlot(
     RenderObjectHandle handle,
     uint32_t slotIndex,
     MaterialInstance* materialInstance) {
+    threadAffinity_.AssertOwnerThread("RenderScene::SetMaterialSlot");
     RenderObjectEntry* entry = objects_.Get(handle);
     if (entry == nullptr) {
         return false;
@@ -82,6 +86,7 @@ bool RenderScene::SetMaterialSlot(
 }
 
 bool RenderScene::SetOverrideMaterial(RenderObjectHandle handle, MaterialInstance* overrideMaterial) {
+    threadAffinity_.AssertOwnerThread("RenderScene::SetOverrideMaterial");
     RenderObjectEntry* entry = objects_.Get(handle);
     if (entry == nullptr) {
         return false;
@@ -91,12 +96,28 @@ bool RenderScene::SetOverrideMaterial(RenderObjectHandle handle, MaterialInstanc
 }
 
 bool RenderScene::SetVisible(RenderObjectHandle handle, bool visible) {
+    threadAffinity_.AssertOwnerThread("RenderScene::SetVisible");
     RenderObjectEntry* entry = objects_.Get(handle);
     if (entry == nullptr) {
         return false;
     }
     entry->visible = visible;
     return true;
+}
+
+void RenderScene::SetGlobalOverrideMaterial(MaterialInstance* overrideMaterial) noexcept {
+    threadAffinity_.AssertOwnerThread("RenderScene::SetGlobalOverrideMaterial");
+    globalOverrideMaterial_ = overrideMaterial;
+}
+
+void RenderScene::SetEnvironment(const SceneEnvironment& env) noexcept {
+    threadAffinity_.AssertOwnerThread("RenderScene::SetEnvironment");
+    environment_ = env;
+}
+
+SceneEnvironment& RenderScene::GetEnvironment() noexcept {
+    threadAffinity_.AssertOwnerThread("RenderScene::GetEnvironment");
+    return environment_;
 }
 
 asset::Aabb RenderScene::ComputeWorldBounds() const noexcept {
@@ -203,6 +224,7 @@ ExtractedDrawList RenderScene::ExtractDrawItems(const RenderView& /*view*/, Pass
 }
 
 void RenderScene::Clear() {
+    threadAffinity_.AssertOwnerThread("RenderScene::Clear");
     std::vector<RenderObjectHandle> handles;
     handles.reserve(objects_.LiveCount());
     objects_.ForEachLive([&](RenderObjectHandle h, const RenderObjectEntry&) {

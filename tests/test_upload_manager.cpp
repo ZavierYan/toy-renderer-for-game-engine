@@ -241,6 +241,16 @@ TEST_CASE("UploadManager supports concurrent enqueue, frame-start recording, and
         CHECK(uploader.GetPendingUploadCount() == 0u);
         CHECK(uploader.GetInFlightChunkCount() == 0u);
 
+        // FlushAndWait(FrameTimeline&) advances FrameTimeline in sync with GPU signal
+        FrameTimeline frameTimeline(device, "UploadFrameTimeline");
+        CHECK(frameTimeline.GetCurrentValue() == 0u);
+        CHECK(uploader.EnqueueBufferUpload(dstBuffers[0], 128u, smallPayload) != 0u);
+        uploader.FlushAndWait(frameTimeline);
+        CHECK(frameTimeline.GetCurrentValue() == 1u);
+        CHECK(frameTimeline.GetCompletedValue() == 1u);
+        CHECK(uploader.GetPendingUploadCount() == 0u);
+        CHECK(uploader.GetInFlightChunkCount() == 0u);
+
         device.DestroyTimelineSemaphore(sem);
         device.DestroyTexture(dstTexture);
         for (BufferHandle buf : dstBuffers) {

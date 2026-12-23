@@ -2,6 +2,7 @@
 
 #include <renderer/frame/deferred_deletion_queue.hpp>
 #include <renderer/frame/frame_timeline.hpp>
+#include <renderer/frame/thread_affinity.hpp>
 #include <renderer/rhi/diagnostics.hpp>
 #include <renderer/rhi/rhi.hpp>
 #include <renderer/shader/material.hpp>
@@ -85,9 +86,11 @@ public:
     [[nodiscard]] size_t GetTrackedProgramCount() const noexcept { return programs_.size(); }
 
     void Clear();
+    void BindOwnerThread() noexcept { threadAffinity_.BindCurrentThread(); }
 
 private:
     struct RetireContext {
+        rhi::RhiDevice* device = nullptr;
         frame::DeferredDeletionQueue* deletionQueue = nullptr;
         const frame::FrameTimeline* timeline = nullptr;
 
@@ -139,6 +142,7 @@ private:
     std::vector<TrackedProgram> programs_;
     std::vector<TrackedMaterial> materials_;
     std::vector<MaterialInstance*> instances_;
+    frame::ThreadAffinityGuard threadAffinity_{};
 };
 
 } // namespace renderer
