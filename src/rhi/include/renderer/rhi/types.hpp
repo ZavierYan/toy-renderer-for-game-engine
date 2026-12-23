@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstdint>
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -96,6 +97,7 @@ enum class ResourceState : uint8_t {
     DepthStencilWrite,
     TransferSrc,
     TransferDst,
+    IndirectArgument,
     Present,
 };
 
@@ -162,6 +164,22 @@ struct DeviceDesc {
 #endif
 };
 
+struct DeviceCapabilities {
+    float timestampPeriodNs = 1.0f;
+    uint64_t minUniformBufferOffsetAlignment = 256;
+    uint64_t minStorageBufferOffsetAlignment = 64;
+    uint32_t maxPushConstantsSize = 128;
+    uint32_t maxDescriptorSetSampledImages = 4096;
+    uint32_t maxDrawIndirectCount = 65536;
+    bool supportsTimestampQueries = true;
+    bool supportsIndirectDraw = true;
+    bool supportsDrawIndirectCount = true;
+    bool supportsDescriptorIndexing = true;
+    bool supportsBufferDeviceAddress = true;
+    bool supportsMeshShaders = false;
+    bool supportsRayTracing = false;
+};
+
 struct BufferDesc {
     uint64_t size = 0;
     BufferUsageFlags usage = BufferUsageFlags::None;
@@ -182,23 +200,218 @@ struct TextureDesc {
     std::string_view debugName;
 };
 
+enum class ShaderStage : uint8_t {
+    Vertex = 0,
+    Fragment,
+    Compute,
+};
+
+enum class ShaderStageFlags : uint32_t {
+    None = 0u,
+    Vertex = 1u << 0u,
+    Fragment = 1u << 1u,
+    Compute = 1u << 2u,
+    AllGraphics = Vertex | Fragment,
+    All = Vertex | Fragment | Compute,
+};
+
+[[nodiscard]] constexpr ShaderStageFlags operator|(ShaderStageFlags a, ShaderStageFlags b) noexcept {
+    return static_cast<ShaderStageFlags>(static_cast<uint32_t>(a) | static_cast<uint32_t>(b));
+}
+
+[[nodiscard]] constexpr ShaderStageFlags operator&(ShaderStageFlags a, ShaderStageFlags b) noexcept {
+    return static_cast<ShaderStageFlags>(static_cast<uint32_t>(a) & static_cast<uint32_t>(b));
+}
+
+[[nodiscard]] constexpr bool HasFlag(ShaderStageFlags value, ShaderStageFlags flag) noexcept {
+    return static_cast<uint32_t>(value & flag) != 0u;
+}
+
+enum class DescriptorType : uint8_t {
+    UniformBuffer = 0,
+    StorageBuffer,
+    SampledImage,
+    CombinedImageSampler,
+    Sampler,
+    StorageImage,
+};
+
+enum class DescriptorBindingFlags : uint32_t {
+    None = 0u,
+    UpdateAfterBind = 1u << 0u,
+    PartiallyBound = 1u << 1u,
+    VariableDescriptorCount = 1u << 2u,
+};
+
+[[nodiscard]] constexpr DescriptorBindingFlags operator|(
+    DescriptorBindingFlags a,
+    DescriptorBindingFlags b) noexcept {
+    return static_cast<DescriptorBindingFlags>(static_cast<uint32_t>(a) | static_cast<uint32_t>(b));
+}
+
+[[nodiscard]] constexpr DescriptorBindingFlags operator&(
+    DescriptorBindingFlags a,
+    DescriptorBindingFlags b) noexcept {
+    return static_cast<DescriptorBindingFlags>(static_cast<uint32_t>(a) & static_cast<uint32_t>(b));
+}
+
+[[nodiscard]] constexpr bool HasFlag(DescriptorBindingFlags value, DescriptorBindingFlags flag) noexcept {
+    return static_cast<uint32_t>(value & flag) != 0u;
+}
+
+struct DescriptorBindingDesc {
+    uint32_t binding = 0;
+    DescriptorType type = DescriptorType::UniformBuffer;
+    uint32_t count = 1;
+    ShaderStageFlags stageFlags = ShaderStageFlags::All;
+    DescriptorBindingFlags flags = DescriptorBindingFlags::None;
+    SamplerHandle immutableSampler{};
+};
+
+struct DescriptorSetLayoutDesc {
+    std::vector<DescriptorBindingDesc> bindings;
+    bool updateAfterBindPool = false;
+    std::string_view debugName;
+};
+
+struct DescriptorPoolSize {
+    DescriptorType type = DescriptorType::UniformBuffer;
+    uint32_t count = 0;
+};
+
+struct DescriptorPoolDesc {
+    uint32_t maxSets = 64;
+    std::vector<DescriptorPoolSize> poolSizes;
+    bool allowUpdateAfterBind = false;
+    std::string_view debugName;
+};
+
+struct DescriptorWrite {
+    uint32_t binding = 0;
+    uint32_t arrayElement = 0;
+    DescriptorType type = DescriptorType::UniformBuffer;
+    BufferHandle buffer{};
+    uint64_t bufferOffset = 0;
+    uint64_t bufferRange = UINT64_MAX;
+    TextureHandle texture{};
+    SamplerHandle sampler{};
+};
+
+enum class FilterMode : uint8_t {
+    Nearest = 0,
+    Linear,
+};
+
+enum class MipmapMode : uint8_t {
+    Nearest = 0,
+    Linear,
+};
+
+enum class AddressMode : uint8_t {
+    Repeat = 0,
+    MirroredRepeat,
+    ClampToEdge,
+    ClampToBorder,
+};
+
 struct SamplerDesc {
-    bool linearFilter = true;
-    bool clampToEdge = true;
+    FilterMode minFilter = FilterMode::Linear;
+    FilterMode magFilter = FilterMode::Linear;
+    MipmapMode mipmapMode = MipmapMode::Linear;
+    AddressMode addressModeU = AddressMode::ClampToEdge;
+    AddressMode addressModeV = AddressMode::ClampToEdge;
+    AddressMode addressModeW = AddressMode::ClampToEdge;
+    float mipLodBias = 0.0f;
+    float minLod = 0.0f;
+    float maxLod = 1000.0f;
+    bool anisotropyEnable = false;
     float maxAnisotropy = 1.0f;
     std::string_view debugName;
 };
 
 struct ShaderModuleDesc {
+    ShaderStage stage = ShaderStage::Vertex;
+    std::span<const uint32_t> spirv{};
     const uint32_t* spirvCode = nullptr;
     size_t spirvWordCount = 0;
     std::string_view entryPoint = "main";
     std::string_view debugName;
+
+    [[nodiscard]] std::span<const uint32_t> GetSpirvWords() const noexcept {
+        if (!spirv.empty()) {
+            return spirv;
+        }
+        if (spirvCode != nullptr && spirvWordCount > 0u) {
+            return {spirvCode, spirvWordCount};
+        }
+        return {};
+    }
+};
+
+struct PushConstantRange {
+    ShaderStageFlags stageFlags = ShaderStageFlags::All;
+    uint32_t offset = 0;
+    uint32_t size = 0;
 };
 
 struct PipelineLayoutDesc {
+    std::vector<DescriptorSetLayoutHandle> setLayouts;
+    std::vector<PushConstantRange> pushConstantRanges;
     uint32_t pushConstantSize = 0;
     std::string_view debugName;
+};
+
+enum class VertexInputRate : uint8_t {
+    PerVertex = 0,
+    PerInstance,
+};
+
+struct VertexBindingDesc {
+    uint32_t binding = 0;
+    uint32_t stride = 0;
+    VertexInputRate inputRate = VertexInputRate::PerVertex;
+};
+
+struct VertexAttributeDesc {
+    uint32_t location = 0;
+    uint32_t binding = 0;
+    Format format = Format::Unknown;
+    uint32_t offset = 0;
+};
+
+enum class PrimitiveTopology : uint8_t {
+    TriangleList = 0,
+    TriangleStrip,
+    LineList,
+    PointList,
+};
+
+enum class CullMode : uint8_t {
+    None = 0,
+    Front,
+    Back,
+};
+
+enum class FrontFace : uint8_t {
+    CounterClockwise = 0,
+    Clockwise,
+};
+
+enum class CompareOp : uint8_t {
+    Never = 0,
+    Less,
+    Equal,
+    LessOrEqual,
+    Greater,
+    NotEqual,
+    GreaterOrEqual,
+    Always,
+};
+
+enum class BlendMode : uint8_t {
+    Opaque = 0,
+    AlphaBlend,
+    Additive,
 };
 
 struct PipelineDesc {
@@ -206,6 +419,18 @@ struct PipelineDesc {
     ShaderModuleHandle vertexShader{};
     ShaderModuleHandle fragmentShader{};
     ShaderModuleHandle computeShader{};
+    std::vector<VertexBindingDesc> vertexBindings;
+    std::vector<VertexAttributeDesc> vertexAttributes;
+    PrimitiveTopology topology = PrimitiveTopology::TriangleList;
+    CullMode cullMode = CullMode::Back;
+    FrontFace frontFace = FrontFace::CounterClockwise;
+    bool depthTestEnable = true;
+    bool depthWriteEnable = true;
+    CompareOp depthCompareOp = CompareOp::GreaterOrEqual; // Reverse-Z default (ADR-0005)
+    BlendMode blendMode = BlendMode::Opaque;
+    std::vector<Format> colorAttachmentFormats;
+    Format depthAttachmentFormat = Format::Unknown;
+    uint32_t sampleCount = 1;
     std::string_view debugName;
 };
 
@@ -294,18 +519,43 @@ struct BufferCopyRegion {
     uint64_t size = 0;
 };
 
+struct BufferToTextureCopyRegion {
+    uint64_t bufferOffset = 0;
+    uint32_t bufferRowLength = 0;   // in texels; 0 means tightly packed
+    uint32_t bufferImageHeight = 0; // in texels; 0 means tightly packed
+    uint32_t mipLevel = 0;
+    uint32_t baseArrayLayer = 0;
+    uint32_t layerCount = 1;
+    int32_t textureOffsetX = 0;
+    int32_t textureOffsetY = 0;
+    int32_t textureOffsetZ = 0;
+    uint32_t extentWidth = 0;
+    uint32_t extentHeight = 0;
+    uint32_t extentDepth = 1;
+};
+
 struct TimelineSubmitOp {
     TimelineSemaphoreHandle semaphore{};
     uint64_t value = 0;
 };
 
 class RhiCommandList;
+class RhiSwapchain;
+
+struct SwapchainSyncToken {
+    RhiSwapchain* swapchain = nullptr;
+    uint32_t frameSlot = 0;
+    uint32_t imageIndex = 0;
+
+    [[nodiscard]] constexpr bool IsValid() const noexcept { return swapchain != nullptr; }
+};
 
 struct SubmitInfo {
     QueueType queue = QueueType::Graphics;
     std::vector<RhiCommandList*> commandLists;
     std::vector<TimelineSubmitOp> waitTimelines;
     std::vector<TimelineSubmitOp> signalTimelines;
+    SwapchainSyncToken swapchainSync{};
 };
 
 } // namespace renderer::rhi

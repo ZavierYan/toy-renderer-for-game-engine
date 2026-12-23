@@ -18,13 +18,18 @@ enum class NullCommandType : uint8_t {
     SetViewport,
     SetScissor,
     BindPipeline,
+    BindDescriptorSet,
     BindVertexBuffer,
     BindIndexBuffer,
     PushConstants,
     Draw,
     DrawIndexed,
+    DrawIndexedIndirect,
+    DrawIndexedIndirectCount,
     Dispatch,
+    DispatchIndirect,
     CopyBuffer,
+    CopyBufferToTexture,
     PipelineBarrier,
     ResetQueryPool,
     WriteTimestamp,
@@ -37,17 +42,30 @@ struct NullRecordedCommand {
     NullCommandType type = NullCommandType::Draw;
     std::string label;
     PipelineHandle pipeline{};
+    PipelineLayoutHandle pipelineLayout{};
+    DescriptorSetHandle descriptorSet{};
     BufferHandle buffer{};
+    BufferHandle countBuffer{};
     BufferHandle srcBuffer{};
     BufferHandle dstBuffer{};
+    TextureHandle dstTexture{};
     QueryPoolHandle queryPool{};
+    uint32_t setIndex = 0;
     uint32_t slot = 0;
     uint32_t vertexCount = 0;
     uint32_t indexCount = 0;
     uint32_t instanceCount = 0;
+    uint32_t drawCount = 0;
+    uint32_t stride = 0;
+    uint64_t indirectOffset = 0;
+    uint64_t indirectCountOffset = 0;
     uint32_t groupCountX = 0;
     uint32_t groupCountY = 0;
     uint32_t groupCountZ = 0;
+    uint32_t mipLevel = 0;
+    uint32_t extentWidth = 0;
+    uint32_t extentHeight = 0;
+    uint32_t extentDepth = 0;
     uint32_t firstQuery = 0;
     uint32_t queryCount = 0;
     uint32_t queryIndex = 0;
@@ -65,6 +83,9 @@ struct NullSubmissionRecord {
     std::vector<NullRecordedCommand> commands;
     std::vector<TimelineSubmitOp> waitTimelines;
     std::vector<TimelineSubmitOp> signalTimelines;
+    bool hasSwapchainSync = false;
+    uint32_t swapchainFrameSlot = 0;
+    uint32_t swapchainImageIndex = 0;
 };
 
 class NullRhiDevice final : public RhiDevice {
@@ -77,6 +98,8 @@ public:
 
     [[nodiscard]] BufferHandle CreateBuffer(const BufferDesc& desc) override;
     void DestroyBuffer(BufferHandle handle) override;
+    [[nodiscard]] void* MapBuffer(BufferHandle handle) override;
+    void UnmapBuffer(BufferHandle handle) override;
 
     [[nodiscard]] TextureHandle CreateTexture(const TextureDesc& desc) override;
     void DestroyTexture(TextureHandle handle) override;
@@ -86,6 +109,10 @@ public:
 
     [[nodiscard]] ShaderModuleHandle CreateShaderModule(const ShaderModuleDesc& desc) override;
     void DestroyShaderModule(ShaderModuleHandle handle) override;
+
+    [[nodiscard]] DescriptorSetLayoutHandle CreateDescriptorSetLayout(
+        const DescriptorSetLayoutDesc& desc) override;
+    void DestroyDescriptorSetLayout(DescriptorSetLayoutHandle handle) override;
 
     [[nodiscard]] PipelineLayoutHandle CreatePipelineLayout(const PipelineLayoutDesc& desc) override;
     void DestroyPipelineLayout(PipelineLayoutHandle handle) override;
@@ -112,11 +139,14 @@ public:
         std::vector<uint64_t>& outResults) const override;
 
     [[nodiscard]] std::unique_ptr<RhiCommandPool> CreateCommandPool(QueueType queueType) override;
+    [[nodiscard]] std::unique_ptr<RhiDescriptorPool> CreateDescriptorPool(
+        const DescriptorPoolDesc& desc) override;
     [[nodiscard]] std::unique_ptr<RhiSwapchain> CreateSwapchain(const SwapchainDesc& desc) override;
 
     void Submit(const SubmitInfo& submitInfo) override;
     void WaitIdle() override;
 
+    [[nodiscard]] DeviceCapabilities GetCapabilities() const noexcept override;
     [[nodiscard]] uint32_t GetLiveResourceCount() const noexcept override;
 
     // Headless test inspection helpers
@@ -124,11 +154,17 @@ public:
     void ClearSubmissions() noexcept { submissions_.clear(); }
     [[nodiscard]] uint64_t GetWaitIdleCount() const noexcept { return waitIdleCount_; }
 
+    // Internal helpers for NullDescriptorPool
+    [[nodiscard]] bool IsDescriptorSetLayoutAlive(DescriptorSetLayoutHandle handle) const noexcept;
+    void ReportDiagnostic(DiagnosticSubsystem subsystem, DiagnosticSeverity severity, std::string_view message) const;
+
 private:
     struct BufferEntry {
         uint64_t size = 0;
         BufferUsageFlags usage = BufferUsageFlags::None;
         MemoryUsage memoryUsage = MemoryUsage::GpuOnly;
+        std::vector<uint8_t> cpuStorage;
+        bool mapped = false;
         std::string debugName;
     };
 
@@ -170,6 +206,7 @@ private:
     HandlePool<TextureHandle, TextureEntry> textures_;
     HandlePool<SamplerHandle, NamedEntry> samplers_;
     HandlePool<ShaderModuleHandle, NamedEntry> shaderModules_;
+    HandlePool<DescriptorSetLayoutHandle, NamedEntry> descriptorSetLayouts_;
     HandlePool<PipelineLayoutHandle, NamedEntry> pipelineLayouts_;
     HandlePool<PipelineHandle, NamedEntry> pipelines_;
     HandlePool<QueryPoolHandle, QueryPoolEntry> queryPools_;

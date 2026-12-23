@@ -58,6 +58,19 @@ public:
         commands_.push_back(std::move(cmd));
     }
 
+    void BindDescriptorSet(
+        PipelineLayoutHandle layout,
+        uint32_t setIndex,
+        DescriptorSetHandle set,
+        std::span<const uint32_t>) override {
+        NullRecordedCommand cmd{};
+        cmd.type = NullCommandType::BindDescriptorSet;
+        cmd.pipelineLayout = layout;
+        cmd.setIndex = setIndex;
+        cmd.descriptorSet = set;
+        commands_.push_back(std::move(cmd));
+    }
+
     void BindVertexBuffer(uint32_t slot, BufferHandle buffer, uint64_t) override {
         NullRecordedCommand cmd{};
         cmd.type = NullCommandType::BindVertexBuffer;
@@ -96,6 +109,34 @@ public:
         commands_.push_back(std::move(cmd));
     }
 
+    void DrawIndexedIndirect(BufferHandle argBuffer, uint64_t offset, uint32_t drawCount, uint32_t stride) override {
+        NullRecordedCommand cmd{};
+        cmd.type = NullCommandType::DrawIndexedIndirect;
+        cmd.buffer = argBuffer;
+        cmd.indirectOffset = offset;
+        cmd.drawCount = drawCount;
+        cmd.stride = stride;
+        commands_.push_back(std::move(cmd));
+    }
+
+    void DrawIndexedIndirectCount(
+        BufferHandle argBuffer,
+        uint64_t argOffset,
+        BufferHandle countBuffer,
+        uint64_t countOffset,
+        uint32_t maxDrawCount,
+        uint32_t stride) override {
+        NullRecordedCommand cmd{};
+        cmd.type = NullCommandType::DrawIndexedIndirectCount;
+        cmd.buffer = argBuffer;
+        cmd.indirectOffset = argOffset;
+        cmd.countBuffer = countBuffer;
+        cmd.indirectCountOffset = countOffset;
+        cmd.drawCount = maxDrawCount;
+        cmd.stride = stride;
+        commands_.push_back(std::move(cmd));
+    }
+
     void Dispatch(uint32_t groupCountX, uint32_t groupCountY, uint32_t groupCountZ) override {
         NullRecordedCommand cmd{};
         cmd.type = NullCommandType::Dispatch;
@@ -105,12 +146,35 @@ public:
         commands_.push_back(std::move(cmd));
     }
 
+    void DispatchIndirect(BufferHandle argBuffer, uint64_t offset) override {
+        NullRecordedCommand cmd{};
+        cmd.type = NullCommandType::DispatchIndirect;
+        cmd.buffer = argBuffer;
+        cmd.indirectOffset = offset;
+        commands_.push_back(std::move(cmd));
+    }
+
     void CopyBuffer(BufferHandle src, BufferHandle dst, const BufferCopyRegion& region) override {
         NullRecordedCommand cmd{};
         cmd.type = NullCommandType::CopyBuffer;
         cmd.srcBuffer = src;
         cmd.dstBuffer = dst;
         cmd.copySize = region.size;
+        commands_.push_back(std::move(cmd));
+    }
+
+    void CopyBufferToTexture(
+        BufferHandle src,
+        TextureHandle dst,
+        const BufferToTextureCopyRegion& region) override {
+        NullRecordedCommand cmd{};
+        cmd.type = NullCommandType::CopyBufferToTexture;
+        cmd.srcBuffer = src;
+        cmd.dstTexture = dst;
+        cmd.mipLevel = region.mipLevel;
+        cmd.extentWidth = region.extentWidth;
+        cmd.extentHeight = region.extentHeight;
+        cmd.extentDepth = region.extentDepth;
         commands_.push_back(std::move(cmd));
     }
 
@@ -200,6 +264,71 @@ private:
     size_t nextFreeIndex_ = 0;
 };
 
+class NullDescriptorPool final : public RhiDescriptorPool {
+public:
+    NullDescriptorPool(NullRhiDevice& device, const DescriptorPoolDesc& desc)
+        : device_(device)
+        , maxSets_(desc.maxSets)
+        , debugName_(desc.debugName) {}
+
+    [[nodiscard]] DescriptorSetHandle AllocateDescriptorSet(
+        DescriptorSetLayoutHandle layout,
+        uint32_t variableDescriptorCount) override {
+        if (!device_.IsDescriptorSetLayoutAlive(layout)) {
+            device_.ReportDiagnostic(
+                DiagnosticSubsystem::Resource,
+                DiagnosticSeverity::Warn,
+                "NullDescriptorPool::AllocateDescriptorSet called with invalid or stale DescriptorSetLayoutHandle");
+            return DescriptorSetHandle{};
+        }
+        if (sets_.LiveCount() >= maxSets_) {
+            device_.ReportDiagnostic(
+                DiagnosticSubsystem::Resource,
+                DiagnosticSeverity::Warn,
+                "NullDescriptorPool::AllocateDescriptorSet exhausted maxSets (" + std::to_string(maxSets_) + ")");
+            return DescriptorSetHandle{};
+        }
+        return sets_.Allocate(DescriptorSetEntry{layout, variableDescriptorCount, {}});
+    }
+
+    void UpdateDescriptorSet(
+        DescriptorSetHandle set,
+        std::span<const DescriptorWrite> writes) override {
+        DescriptorSetEntry* entry = sets_.Get(set);
+        if (entry == nullptr) {
+            device_.ReportDiagnostic(
+                DiagnosticSubsystem::Resource,
+                DiagnosticSeverity::Warn,
+                "NullDescriptorPool::UpdateDescriptorSet called with invalid or stale DescriptorSetHandle");
+            return;
+        }
+        entry->writes.assign(writes.begin(), writes.end());
+    }
+
+    void Reset() override {
+        std::vector<DescriptorSetHandle> liveHandles;
+        liveHandles.reserve(sets_.LiveCount());
+        sets_.ForEachLive([&](DescriptorSetHandle handle, DescriptorSetEntry&) {
+            liveHandles.push_back(handle);
+        });
+        for (DescriptorSetHandle handle : liveHandles) {
+            sets_.Release(handle);
+        }
+    }
+
+private:
+    struct DescriptorSetEntry {
+        DescriptorSetLayoutHandle layout{};
+        uint32_t variableDescriptorCount = 0;
+        std::vector<DescriptorWrite> writes;
+    };
+
+    NullRhiDevice& device_;
+    uint32_t maxSets_ = 64;
+    std::string debugName_;
+    HandlePool<DescriptorSetHandle, DescriptorSetEntry> sets_;
+};
+
 class NullSwapchain final : public RhiSwapchain {
 public:
     NullSwapchain(NullRhiDevice& device, const SwapchainDesc& desc)
@@ -229,7 +358,7 @@ public:
         return true;
     }
 
-    bool AcquireNextImage(uint32_t& outImageIndex, TextureHandle& outTexture) override {
+    bool AcquireNextImage(uint32_t /*frameSlot*/, uint32_t& outImageIndex, TextureHandle& outTexture) override {
         if (width_ == 0u || height_ == 0u || images_.empty()) {
             outImageIndex = 0u;
             outTexture = TextureHandle{};
@@ -324,16 +453,72 @@ void NullRhiDevice::DestroyResource(
 
 BufferHandle NullRhiDevice::CreateBuffer(const BufferDesc& desc) {
     std::lock_guard<std::mutex> lock(resourceMutex_);
+    std::vector<uint8_t> cpuStorage;
+    if (desc.memoryUsage != MemoryUsage::GpuOnly && desc.size > 0u) {
+        cpuStorage.resize(static_cast<size_t>(desc.size), 0u);
+    }
     return buffers_.Allocate(BufferEntry{
         desc.size,
         desc.usage,
         desc.memoryUsage,
+        std::move(cpuStorage),
+        false,
         std::string(desc.debugName),
     });
 }
 
 void NullRhiDevice::DestroyBuffer(BufferHandle handle) {
     DestroyResource(buffers_, handle, "BufferHandle");
+}
+
+void* NullRhiDevice::MapBuffer(BufferHandle handle) {
+    enum class MapFailure : uint8_t { None, InvalidHandle, GpuOnly, ZeroSize };
+    MapFailure failure = MapFailure::None;
+    void* ptr = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(resourceMutex_);
+        BufferEntry* entry = buffers_.Get(handle);
+        if (entry == nullptr) {
+            failure = MapFailure::InvalidHandle;
+        } else if (entry->memoryUsage == MemoryUsage::GpuOnly) {
+            failure = MapFailure::GpuOnly;
+        } else if (entry->cpuStorage.empty()) {
+            failure = MapFailure::ZeroSize;
+        } else {
+            entry->mapped = true;
+            ptr = entry->cpuStorage.data();
+        }
+    }
+    if (failure == MapFailure::InvalidHandle) {
+        EmitDiagnostic(
+            DiagnosticSubsystem::Resource,
+            DiagnosticSeverity::Warn,
+            "NullRhiDevice::MapBuffer called with invalid or stale BufferHandle");
+    } else if (failure == MapFailure::GpuOnly) {
+        EmitDiagnostic(
+            DiagnosticSubsystem::Resource,
+            DiagnosticSeverity::Warn,
+            "NullRhiDevice::MapBuffer called on GpuOnly buffer");
+    }
+    return ptr;
+}
+
+void NullRhiDevice::UnmapBuffer(BufferHandle handle) {
+    bool valid = false;
+    {
+        std::lock_guard<std::mutex> lock(resourceMutex_);
+        BufferEntry* entry = buffers_.Get(handle);
+        if (entry != nullptr) {
+            entry->mapped = false;
+            valid = true;
+        }
+    }
+    if (!valid) {
+        EmitDiagnostic(
+            DiagnosticSubsystem::Resource,
+            DiagnosticSeverity::Warn,
+            "NullRhiDevice::UnmapBuffer called with invalid or stale BufferHandle");
+    }
 }
 
 TextureHandle NullRhiDevice::CreateTexture(const TextureDesc& desc) {
@@ -368,6 +553,27 @@ ShaderModuleHandle NullRhiDevice::CreateShaderModule(const ShaderModuleDesc& des
 
 void NullRhiDevice::DestroyShaderModule(ShaderModuleHandle handle) {
     DestroyResource(shaderModules_, handle, "ShaderModuleHandle");
+}
+
+DescriptorSetLayoutHandle NullRhiDevice::CreateDescriptorSetLayout(const DescriptorSetLayoutDesc& desc) {
+    std::lock_guard<std::mutex> lock(resourceMutex_);
+    return descriptorSetLayouts_.Allocate(NamedEntry{std::string(desc.debugName)});
+}
+
+void NullRhiDevice::DestroyDescriptorSetLayout(DescriptorSetLayoutHandle handle) {
+    DestroyResource(descriptorSetLayouts_, handle, "DescriptorSetLayoutHandle");
+}
+
+bool NullRhiDevice::IsDescriptorSetLayoutAlive(DescriptorSetLayoutHandle handle) const noexcept {
+    std::lock_guard<std::mutex> lock(resourceMutex_);
+    return descriptorSetLayouts_.IsAlive(handle);
+}
+
+void NullRhiDevice::ReportDiagnostic(
+    DiagnosticSubsystem subsystem,
+    DiagnosticSeverity severity,
+    std::string_view message) const {
+    EmitDiagnostic(subsystem, severity, message);
 }
 
 PipelineLayoutHandle NullRhiDevice::CreatePipelineLayout(const PipelineLayoutDesc& desc) {
@@ -466,6 +672,10 @@ std::unique_ptr<RhiCommandPool> NullRhiDevice::CreateCommandPool(QueueType queue
     return std::make_unique<NullCommandPool>(queueType);
 }
 
+std::unique_ptr<RhiDescriptorPool> NullRhiDevice::CreateDescriptorPool(const DescriptorPoolDesc& desc) {
+    return std::make_unique<NullDescriptorPool>(*this, desc);
+}
+
 std::unique_ptr<RhiSwapchain> NullRhiDevice::CreateSwapchain(const SwapchainDesc& desc) {
     return std::make_unique<NullSwapchain>(*this, desc);
 }
@@ -498,6 +708,9 @@ void NullRhiDevice::Submit(const SubmitInfo& submitInfo) {
     record.commandListCount = submitInfo.commandLists.size();
     record.waitTimelines = submitInfo.waitTimelines;
     record.signalTimelines = submitInfo.signalTimelines;
+    record.hasSwapchainSync = submitInfo.swapchainSync.IsValid();
+    record.swapchainFrameSlot = submitInfo.swapchainSync.frameSlot;
+    record.swapchainImageIndex = submitInfo.swapchainSync.imageIndex;
 
     for (RhiCommandList* baseCmd : submitInfo.commandLists) {
         const auto* nullCmd = dynamic_cast<const NullCommandList*>(baseCmd);
@@ -525,10 +738,15 @@ void NullRhiDevice::WaitIdle() {
     ++waitIdleCount_;
 }
 
+DeviceCapabilities NullRhiDevice::GetCapabilities() const noexcept {
+    return DeviceCapabilities{};
+}
+
 uint32_t NullRhiDevice::GetLiveResourceCount() const noexcept {
     std::lock_guard<std::mutex> lock(resourceMutex_);
     return buffers_.LiveCount() + textures_.LiveCount() + samplers_.LiveCount() + shaderModules_.LiveCount() +
-           pipelineLayouts_.LiveCount() + pipelines_.LiveCount() + queryPools_.LiveCount() + timelines_.LiveCount();
+           descriptorSetLayouts_.LiveCount() + pipelineLayouts_.LiveCount() + pipelines_.LiveCount() +
+           queryPools_.LiveCount() + timelines_.LiveCount();
 }
 
 } // namespace renderer::rhi

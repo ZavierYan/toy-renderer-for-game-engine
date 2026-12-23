@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -24,6 +25,11 @@ public:
     virtual void SetScissor(const ScissorRect& scissor) = 0;
 
     virtual void BindPipeline(PipelineHandle pipeline) = 0;
+    virtual void BindDescriptorSet(
+        PipelineLayoutHandle layout,
+        uint32_t setIndex,
+        DescriptorSetHandle set,
+        std::span<const uint32_t> dynamicOffsets = {}) = 0;
     virtual void BindVertexBuffer(uint32_t slot, BufferHandle buffer, uint64_t offset = 0) = 0;
     virtual void BindIndexBuffer(BufferHandle buffer, IndexType indexType, uint64_t offset = 0) = 0;
     virtual void PushConstants(PipelineLayoutHandle layout, uint32_t offset, uint32_t size, const void* data) = 0;
@@ -35,9 +41,26 @@ public:
         uint32_t firstIndex = 0,
         int32_t vertexOffset = 0,
         uint32_t firstInstance = 0) = 0;
+    virtual void DrawIndexedIndirect(
+        BufferHandle argBuffer,
+        uint64_t offset,
+        uint32_t drawCount,
+        uint32_t stride) = 0;
+    virtual void DrawIndexedIndirectCount(
+        BufferHandle argBuffer,
+        uint64_t argOffset,
+        BufferHandle countBuffer,
+        uint64_t countOffset,
+        uint32_t maxDrawCount,
+        uint32_t stride) = 0;
     virtual void Dispatch(uint32_t groupCountX, uint32_t groupCountY, uint32_t groupCountZ) = 0;
+    virtual void DispatchIndirect(BufferHandle argBuffer, uint64_t offset) = 0;
 
     virtual void CopyBuffer(BufferHandle src, BufferHandle dst, const BufferCopyRegion& region) = 0;
+    virtual void CopyBufferToTexture(
+        BufferHandle src,
+        TextureHandle dst,
+        const BufferToTextureCopyRegion& region) = 0;
     virtual void PipelineBarrier(const BarrierBatch& barriers) = 0;
 
     virtual void ResetQueryPool(QueryPoolHandle queryPool, uint32_t firstQuery, uint32_t queryCount) = 0;
@@ -57,6 +80,19 @@ public:
     virtual void Reset() = 0;
 };
 
+class RhiDescriptorPool {
+public:
+    virtual ~RhiDescriptorPool() = default;
+
+    [[nodiscard]] virtual DescriptorSetHandle AllocateDescriptorSet(
+        DescriptorSetLayoutHandle layout,
+        uint32_t variableDescriptorCount = 0) = 0;
+    virtual void UpdateDescriptorSet(
+        DescriptorSetHandle set,
+        std::span<const DescriptorWrite> writes) = 0;
+    virtual void Reset() = 0;
+};
+
 class RhiSwapchain {
 public:
     virtual ~RhiSwapchain() = default;
@@ -67,7 +103,10 @@ public:
     [[nodiscard]] virtual uint32_t GetImageCount() const noexcept = 0;
 
     virtual bool Resize(uint32_t width, uint32_t height) = 0;
-    virtual bool AcquireNextImage(uint32_t& outImageIndex, TextureHandle& outTexture) = 0;
+    virtual bool AcquireNextImage(uint32_t frameSlot, uint32_t& outImageIndex, TextureHandle& outTexture) = 0;
+    bool AcquireNextImage(uint32_t& outImageIndex, TextureHandle& outTexture) {
+        return AcquireNextImage(0u, outImageIndex, outTexture);
+    }
     virtual bool Present(uint32_t imageIndex) = 0;
 };
 
@@ -77,6 +116,8 @@ public:
 
     [[nodiscard]] virtual BufferHandle CreateBuffer(const BufferDesc& desc) = 0;
     virtual void DestroyBuffer(BufferHandle handle) = 0;
+    [[nodiscard]] virtual void* MapBuffer(BufferHandle handle) = 0;
+    virtual void UnmapBuffer(BufferHandle handle) = 0;
 
     [[nodiscard]] virtual TextureHandle CreateTexture(const TextureDesc& desc) = 0;
     virtual void DestroyTexture(TextureHandle handle) = 0;
@@ -86,6 +127,10 @@ public:
 
     [[nodiscard]] virtual ShaderModuleHandle CreateShaderModule(const ShaderModuleDesc& desc) = 0;
     virtual void DestroyShaderModule(ShaderModuleHandle handle) = 0;
+
+    [[nodiscard]] virtual DescriptorSetLayoutHandle CreateDescriptorSetLayout(
+        const DescriptorSetLayoutDesc& desc) = 0;
+    virtual void DestroyDescriptorSetLayout(DescriptorSetLayoutHandle handle) = 0;
 
     [[nodiscard]] virtual PipelineLayoutHandle CreatePipelineLayout(const PipelineLayoutDesc& desc) = 0;
     virtual void DestroyPipelineLayout(PipelineLayoutHandle handle) = 0;
@@ -112,11 +157,14 @@ public:
         std::vector<uint64_t>& outResults) const = 0;
 
     [[nodiscard]] virtual std::unique_ptr<RhiCommandPool> CreateCommandPool(QueueType queueType) = 0;
+    [[nodiscard]] virtual std::unique_ptr<RhiDescriptorPool> CreateDescriptorPool(
+        const DescriptorPoolDesc& desc) = 0;
     [[nodiscard]] virtual std::unique_ptr<RhiSwapchain> CreateSwapchain(const SwapchainDesc& desc) = 0;
 
     virtual void Submit(const SubmitInfo& submitInfo) = 0;
     virtual void WaitIdle() = 0;
 
+    [[nodiscard]] virtual DeviceCapabilities GetCapabilities() const noexcept = 0;
     [[nodiscard]] virtual uint32_t GetLiveResourceCount() const noexcept = 0;
 };
 
