@@ -331,6 +331,42 @@ void UploadManager::FlushAndWait(rhi::TimelineSemaphoreHandle timelineSemaphore)
     Reclaim(submitTimeline);
 }
 
+void UploadManager::FlushAndWait(FrameTimeline& timeline) {
+    if (GetPendingUploadCount() == 0u) {
+        return;
+    }
+
+    auto cmdPool = device_.CreateCommandPool(rhi::QueueType::Graphics);
+    if (!cmdPool) {
+        return;
+    }
+
+    rhi::RhiCommandList* cmd = cmdPool->AllocateCommandList();
+    if (cmd == nullptr) {
+        return;
+    }
+
+    const uint64_t submitTimeline = timeline.Advance();
+
+    cmd->Begin();
+    const size_t recorded = RecordPendingUploads(*cmd, submitTimeline);
+    cmd->End();
+
+    if (recorded == 0u) {
+        device_.SignalTimeline(timeline.GetSemaphore(), submitTimeline);
+        return;
+    }
+
+    rhi::SubmitInfo submitInfo{};
+    submitInfo.queue = rhi::QueueType::Graphics;
+    submitInfo.commandLists.push_back(cmd);
+    submitInfo.signalTimelines.push_back(timeline.MakeSignalOp(submitTimeline));
+
+    device_.Submit(submitInfo);
+    timeline.WaitFor(submitTimeline);
+    Reclaim(submitTimeline);
+}
+
 size_t UploadManager::GetPendingUploadCount() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return pendingBufferCopies_.size() + pendingTextureCopies_.size();

@@ -7,6 +7,7 @@
 #include <functional>
 #include <queue>
 #include <sstream>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace renderer {
@@ -151,6 +152,7 @@ RenderGraph::~RenderGraph() {
 }
 
 void RenderGraph::Reset() {
+    threadAffinity_.AssertOwnerThread("RenderGraph::Reset");
     passes_.clear();
     textures_.clear();
     buffers_.clear();
@@ -173,6 +175,7 @@ void RenderGraph::Reset() {
 }
 
 void RenderGraph::ReleaseTransientPool() {
+    threadAffinity_.AssertOwnerThread("RenderGraph::ReleaseTransientPool");
     for (auto& entry : texturePool_) {
         if (entry.handle.IsValid()) {
             device_.DestroyTexture(entry.handle);
@@ -199,6 +202,7 @@ TaskScheduler& RenderGraph::GetTaskScheduler() const noexcept {
 }
 
 RGTextureHandle RenderGraph::CreateTexture(const rhi::TextureDesc& desc) {
+    threadAffinity_.AssertOwnerThread("RenderGraph::CreateTexture");
     TextureResourceNode node{};
     node.desc = desc;
     node.name = desc.debugName.empty()
@@ -216,6 +220,7 @@ RGTextureHandle RenderGraph::CreateTexture(const rhi::TextureDesc& desc) {
 }
 
 RGBufferHandle RenderGraph::CreateBuffer(const rhi::BufferDesc& desc) {
+    threadAffinity_.AssertOwnerThread("RenderGraph::CreateBuffer");
     BufferResourceNode node{};
     node.desc = desc;
     node.name = desc.debugName.empty()
@@ -237,6 +242,7 @@ RGTextureHandle RenderGraph::ImportTexture(
     const rhi::TextureDesc& desc,
     rhi::ResourceState initialState,
     rhi::ResourceState finalState) {
+    threadAffinity_.AssertOwnerThread("RenderGraph::ImportTexture");
     TextureResourceNode node{};
     node.desc = desc;
     node.name = desc.debugName.empty()
@@ -259,6 +265,7 @@ RGBufferHandle RenderGraph::ImportBuffer(
     const rhi::BufferDesc& desc,
     rhi::ResourceState initialState,
     rhi::ResourceState finalState) {
+    threadAffinity_.AssertOwnerThread("RenderGraph::ImportBuffer");
     BufferResourceNode node{};
     node.desc = desc;
     node.name = desc.debugName.empty()
@@ -277,6 +284,7 @@ RGBufferHandle RenderGraph::ImportBuffer(
 }
 
 void RenderGraph::ExtractTexture(RGTextureHandle texture, rhi::ResourceState finalState) {
+    threadAffinity_.AssertOwnerThread("RenderGraph::ExtractTexture");
     if (!texture.IsValid() || texture.index >= textures_.size()) {
         EmitDiagnostic(rhi::DiagnosticSeverity::Warn, "ExtractTexture called with invalid handle");
         return;
@@ -287,6 +295,7 @@ void RenderGraph::ExtractTexture(RGTextureHandle texture, rhi::ResourceState fin
 }
 
 void RenderGraph::ExtractBuffer(RGBufferHandle buffer, rhi::ResourceState finalState) {
+    threadAffinity_.AssertOwnerThread("RenderGraph::ExtractBuffer");
     if (!buffer.IsValid() || buffer.index >= buffers_.size()) {
         EmitDiagnostic(rhi::DiagnosticSeverity::Warn, "ExtractBuffer called with invalid handle");
         return;
@@ -302,6 +311,7 @@ uint32_t RenderGraph::RegisterPass(
     PassFlags flags,
     void* executorObject,
     ExecuteThunk executeThunk) {
+    threadAffinity_.AssertOwnerThread("RenderGraph::AddPass");
     PassNode node{};
     node.name = name.empty()
                     ? arena_.CopyString("Pass_" + std::to_string(passes_.size()))
@@ -439,6 +449,7 @@ void RenderGraph::AddPassFlags(uint32_t passIndex, PassFlags flags) {
 }
 
 bool RenderGraph::Compile() {
+    threadAffinity_.AssertOwnerThread("RenderGraph::Compile");
     compiled_ = false;
     executionOrder_.clear();
     compiledSummaries_.clear();
@@ -823,14 +834,34 @@ void RenderGraph::AllocateTransientResources() {
 }
 
 void RenderGraph::DeduceBarriers() {
-    std::vector<rhi::ResourceState> texStates(textures_.size(), rhi::ResourceState::Undefined);
-    for (size_t i = 0; i < textures_.size(); ++i) {
-        texStates[i] = textures_[i].imported ? textures_[i].initialState : rhi::ResourceState::Undefined;
+    // Track state by physical RHI handle so transient resources aliasing the same pooled handle
+    // within one frame transition from the physical handle's true prior state (preventing SyncVal hazards).
+    std::unordered_map<uint64_t, rhi::ResourceState> physicalTexStates;
+    physicalTexStates.reserve(textures_.size());
+    for (const TextureResourceNode& tex : textures_) {
+        if (!tex.physicalHandle.IsValid()) {
+            continue;
+        }
+        const uint64_t key = PackHandleKey(tex.physicalHandle.index, tex.physicalHandle.generation);
+        if (tex.imported) {
+            physicalTexStates[key] = tex.initialState;
+        } else {
+            physicalTexStates.try_emplace(key, rhi::ResourceState::Undefined);
+        }
     }
 
-    std::vector<rhi::ResourceState> bufStates(buffers_.size(), rhi::ResourceState::Undefined);
-    for (size_t i = 0; i < buffers_.size(); ++i) {
-        bufStates[i] = buffers_[i].imported ? buffers_[i].initialState : rhi::ResourceState::Undefined;
+    std::unordered_map<uint64_t, rhi::ResourceState> physicalBufStates;
+    physicalBufStates.reserve(buffers_.size());
+    for (const BufferResourceNode& buf : buffers_) {
+        if (!buf.physicalHandle.IsValid()) {
+            continue;
+        }
+        const uint64_t key = PackHandleKey(buf.physicalHandle.index, buf.physicalHandle.generation);
+        if (buf.imported) {
+            physicalBufStates[key] = buf.initialState;
+        } else {
+            physicalBufStates.try_emplace(key, rhi::ResourceState::Undefined);
+        }
     }
 
     for (uint32_t passIndex : executionOrder_) {
@@ -838,14 +869,18 @@ void RenderGraph::DeduceBarriers() {
 
         for (const TextureUsage& usage : pass.textureUsages) {
             const TextureResourceNode& tex = textures_[usage.resourceIndex];
-            const rhi::ResourceState beforeState = texStates[usage.resourceIndex];
+            if (!tex.physicalHandle.IsValid()) {
+                continue;
+            }
+            const uint64_t key = PackHandleKey(tex.physicalHandle.index, tex.physicalHandle.generation);
+            const rhi::ResourceState beforeState = physicalTexStates[key];
             const rhi::ResourceState afterState = usage.state;
 
             const bool needsBarrier =
                 (beforeState != afterState) ||
                 (beforeState == afterState && IsWriteState(beforeState));
 
-            if (needsBarrier && tex.physicalHandle.IsValid()) {
+            if (needsBarrier) {
                 const uint32_t baseMip = std::min(usage.subresource.baseMipLevel, tex.desc.mipLevels - 1u);
                 const uint32_t maxMips = tex.desc.mipLevels - baseMip;
                 const uint32_t mipCount = usage.subresource.mipLevelCount == RGSubresourceRange::kRemaining
@@ -869,19 +904,23 @@ void RenderGraph::DeduceBarriers() {
                 });
                 ++stats_.textureBarrierCount;
             }
-            texStates[usage.resourceIndex] = afterState;
+            physicalTexStates[key] = afterState;
         }
 
         for (const BufferUsage& usage : pass.bufferUsages) {
             const BufferResourceNode& buf = buffers_[usage.resourceIndex];
-            const rhi::ResourceState beforeState = bufStates[usage.resourceIndex];
+            if (!buf.physicalHandle.IsValid()) {
+                continue;
+            }
+            const uint64_t key = PackHandleKey(buf.physicalHandle.index, buf.physicalHandle.generation);
+            const rhi::ResourceState beforeState = physicalBufStates[key];
             const rhi::ResourceState afterState = usage.state;
 
             const bool needsBarrier =
                 (beforeState != afterState) ||
                 (beforeState == afterState && IsWriteState(beforeState));
 
-            if (needsBarrier && buf.physicalHandle.IsValid()) {
+            if (needsBarrier) {
                 pass.preBarriers.bufferBarriers.push_back(rhi::BufferBarrier{
                     .buffer = buf.physicalHandle,
                     .beforeState = beforeState,
@@ -891,7 +930,7 @@ void RenderGraph::DeduceBarriers() {
                 });
                 ++stats_.bufferBarrierCount;
             }
-            bufStates[usage.resourceIndex] = afterState;
+            physicalBufStates[key] = afterState;
         }
 
         if (!pass.preBarriers.textureBarriers.empty() || !pass.preBarriers.bufferBarriers.empty()) {
@@ -900,46 +939,48 @@ void RenderGraph::DeduceBarriers() {
     }
 
     // Epilogue transitions for ImportedResource finalState contracts and Extracted resources.
-    for (size_t i = 0; i < textures_.size(); ++i) {
-        const TextureResourceNode& tex = textures_[i];
+    for (const TextureResourceNode& tex : textures_) {
         if (!(tex.imported || tex.extracted)) {
             continue;
         }
         if (tex.finalState == rhi::ResourceState::Undefined || !tex.physicalHandle.IsValid()) {
             continue;
         }
-        if (texStates[i] != tex.finalState) {
+        const uint64_t key = PackHandleKey(tex.physicalHandle.index, tex.physicalHandle.generation);
+        const rhi::ResourceState currentState = physicalTexStates[key];
+        if (currentState != tex.finalState) {
             epilogueBarriers_.textureBarriers.push_back(rhi::TextureBarrier{
                 .texture = tex.physicalHandle,
-                .beforeState = texStates[i],
+                .beforeState = currentState,
                 .afterState = tex.finalState,
                 .baseMipLevel = 0u,
                 .mipLevelCount = tex.desc.mipLevels,
                 .baseArrayLayer = 0u,
                 .arrayLayerCount = tex.desc.arrayLayers,
             });
-            texStates[i] = tex.finalState;
+            physicalTexStates[key] = tex.finalState;
             ++stats_.textureBarrierCount;
         }
     }
 
-    for (size_t i = 0; i < buffers_.size(); ++i) {
-        const BufferResourceNode& buf = buffers_[i];
+    for (const BufferResourceNode& buf : buffers_) {
         if (!(buf.imported || buf.extracted)) {
             continue;
         }
         if (buf.finalState == rhi::ResourceState::Undefined || !buf.physicalHandle.IsValid()) {
             continue;
         }
-        if (bufStates[i] != buf.finalState) {
+        const uint64_t key = PackHandleKey(buf.physicalHandle.index, buf.physicalHandle.generation);
+        const rhi::ResourceState currentState = physicalBufStates[key];
+        if (currentState != buf.finalState) {
             epilogueBarriers_.bufferBarriers.push_back(rhi::BufferBarrier{
                 .buffer = buf.physicalHandle,
-                .beforeState = bufStates[i],
+                .beforeState = currentState,
                 .afterState = buf.finalState,
                 .offset = 0u,
                 .size = std::numeric_limits<uint64_t>::max(),
             });
-            bufStates[i] = buf.finalState;
+            physicalBufStates[key] = buf.finalState;
             ++stats_.bufferBarrierCount;
         }
     }
@@ -953,12 +994,23 @@ void RenderGraph::ExecuteSinglePass(
     const PassNode& pass,
     uint32_t workerIndex,
     rhi::RhiCommandList& cmd,
-    GpuProfiler* profiler) const {
+    GpuProfiler* profiler,
+    bool useReservedProfilerScope,
+    uint32_t reservedProfilerScope) const {
     RENDERER_PROFILE_ZONE(pass.name);
     cmd.BeginDebugLabel(pass.name);
 
-    const uint32_t profileScope =
-        (profiler != nullptr) ? profiler->BeginPass(cmd, pass.name) : GpuProfiler::kInvalidScope;
+    uint32_t profileScope = GpuProfiler::kInvalidScope;
+    if (profiler != nullptr) {
+        if (useReservedProfilerScope) {
+            profileScope = reservedProfilerScope;
+            if (profileScope != GpuProfiler::kInvalidScope) {
+                profiler->WriteReservedPassBegin(cmd, profileScope);
+            }
+        } else {
+            profileScope = profiler->BeginPass(cmd, pass.name);
+        }
+    }
 
     if (!pass.preBarriers.textureBarriers.empty() || !pass.preBarriers.bufferBarriers.empty()) {
         cmd.PipelineBarrier(pass.preBarriers);
@@ -1013,13 +1065,18 @@ void RenderGraph::ExecuteSinglePass(
     }
 
     if (profiler != nullptr && profileScope != GpuProfiler::kInvalidScope) {
-        profiler->EndPass(cmd, profileScope);
+        if (useReservedProfilerScope) {
+            profiler->WriteReservedPassEnd(cmd, profileScope);
+        } else {
+            profiler->EndPass(cmd, profileScope);
+        }
     }
 
     cmd.EndDebugLabel();
 }
 
 void RenderGraph::Execute(rhi::RhiCommandList& cmd, GpuProfiler* profiler) {
+    threadAffinity_.AssertOwnerThread("RenderGraph::Execute");
     if (!compiled_) {
         EmitDiagnostic(rhi::DiagnosticSeverity::Warn, "RenderGraph::Execute called before Compile()");
         return;
@@ -1028,7 +1085,7 @@ void RenderGraph::Execute(rhi::RhiCommandList& cmd, GpuProfiler* profiler) {
     // Dispatch single-command-list execution through the active TaskScheduler (1 item).
     scheduler_->ParallelFor(1u, [&](uint32_t, uint32_t workerIndex) {
         for (uint32_t passIndex : executionOrder_) {
-            ExecuteSinglePass(passes_[passIndex], workerIndex, cmd, profiler);
+            ExecuteSinglePass(passes_[passIndex], workerIndex, cmd, profiler, false, GpuProfiler::kInvalidScope);
         }
         if (!epilogueBarriers_.textureBarriers.empty() || !epilogueBarriers_.bufferBarriers.empty()) {
             cmd.PipelineBarrier(epilogueBarriers_);
@@ -1037,6 +1094,7 @@ void RenderGraph::Execute(rhi::RhiCommandList& cmd, GpuProfiler* profiler) {
 }
 
 void RenderGraph::Execute(std::span<rhi::RhiCommandList*> workerCommandLists, GpuProfiler* profiler) {
+    threadAffinity_.AssertOwnerThread("RenderGraph::Execute");
     if (!compiled_) {
         EmitDiagnostic(rhi::DiagnosticSeverity::Warn, "RenderGraph::Execute called before Compile()");
         return;
@@ -1045,29 +1103,44 @@ void RenderGraph::Execute(std::span<rhi::RhiCommandList*> workerCommandLists, Gp
         EmitDiagnostic(rhi::DiagnosticSeverity::Warn, "RenderGraph::Execute called with empty command list span");
         return;
     }
-    if (workerCommandLists.size() == 1u || scheduler_->GetWorkerCount() <= 1u) {
+
+    const uint32_t passCount = static_cast<uint32_t>(executionOrder_.size());
+    const uint32_t cmdCount = static_cast<uint32_t>(workerCommandLists.size());
+    const uint32_t workerCount = scheduler_->GetWorkerCount();
+
+    // Fall back to sequential execution on workerCommandLists[0] whenever we cannot guarantee
+    // exclusive per-pass command lists or when workerCount exceeds available command lists,
+    // preserving compiled topological order and preventing concurrent writes to the same RhiCommandList.
+    if (cmdCount == 1u || workerCount <= 1u || cmdCount < passCount || workerCount > cmdCount) {
         Execute(*workerCommandLists[0], profiler);
         return;
     }
 
-    const uint32_t passCount = static_cast<uint32_t>(executionOrder_.size());
-    const uint32_t cmdCount = static_cast<uint32_t>(workerCommandLists.size());
+    // Pre-assign deterministic GpuProfiler scope/query indices on the owner thread before parallel recording.
+    std::vector<uint32_t> reservedScopes;
+    if (profiler != nullptr && profiler->IsActive()) {
+        reservedScopes.resize(passCount, GpuProfiler::kInvalidScope);
+        for (uint32_t i = 0u; i < passCount; ++i) {
+            reservedScopes[i] = profiler->ReservePassScope(passes_[executionOrder_[i]].name);
+        }
+    }
 
-    // Record passes onto exclusive per-pass or per-worker primary command lists via TaskScheduler.
+    // Record passes onto exclusive per-pass primary command lists via TaskScheduler.
     scheduler_->ParallelFor(passCount, [&](uint32_t itemIndex, uint32_t workerIndex) {
-        rhi::RhiCommandList* targetCmd =
-            (cmdCount >= passCount)
-                ? workerCommandLists[itemIndex]
-                : workerCommandLists[workerIndex % cmdCount];
+        rhi::RhiCommandList* targetCmd = workerCommandLists[itemIndex];
         assert(targetCmd != nullptr);
-        ExecuteSinglePass(passes_[executionOrder_[itemIndex]], workerIndex, *targetCmd, nullptr);
+        const uint32_t scopeIdx = reservedScopes.empty() ? GpuProfiler::kInvalidScope : reservedScopes[itemIndex];
+        ExecuteSinglePass(
+            passes_[executionOrder_[itemIndex]],
+            workerIndex,
+            *targetCmd,
+            profiler,
+            true,
+            scopeIdx);
     });
 
     if (!epilogueBarriers_.textureBarriers.empty() || !epilogueBarriers_.bufferBarriers.empty()) {
-        rhi::RhiCommandList* lastCmd =
-            (cmdCount >= passCount && passCount > 0u)
-                ? workerCommandLists[passCount - 1u]
-                : workerCommandLists[0];
+        rhi::RhiCommandList* lastCmd = (passCount > 0u) ? workerCommandLists[passCount - 1u] : workerCommandLists[0];
         assert(lastCmd != nullptr);
         lastCmd->PipelineBarrier(epilogueBarriers_);
     }

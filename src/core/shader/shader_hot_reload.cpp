@@ -24,6 +24,7 @@ ShaderHotReloader::ShaderHotReloader(const ShaderHotReloaderConfig& config)
     , pipelineCache_(config.pipelineCache)
     , diagnostics_(config.diagnostics)
     , retireCtx_(std::make_shared<RetireContext>(RetireContext{
+          .device = config.device,
           .deletionQueue = config.deletionQueue,
           .timeline = config.timeline,
       }))
@@ -34,12 +35,22 @@ ShaderHotReloader::ShaderHotReloader(const ShaderHotReloaderConfig& config)
         pipelineCache_->SetPipelineRetireCallback([ctx](rhi::PipelineHandle handle) {
             if (ctx->deletionQueue != nullptr) {
                 ctx->deletionQueue->Enqueue(handle, ctx->CurrentRetireTimeline());
+            } else if (ctx->device != nullptr) {
+                ctx->device->DestroyPipeline(handle);
             }
         });
     }
 }
 
-ShaderHotReloader::~ShaderHotReloader() = default;
+ShaderHotReloader::~ShaderHotReloader() {
+    if (retireCtx_ != nullptr) {
+        retireCtx_->deletionQueue = nullptr;
+        retireCtx_->timeline = nullptr;
+    }
+    if (pipelineCache_ != nullptr) {
+        pipelineCache_->SetPipelineRetireCallback({});
+    }
+}
 
 void ShaderHotReloader::EmitDiagnostic(rhi::DiagnosticSeverity severity, std::string_view message) const {
     if (diagnostics_ != nullptr) {
@@ -56,16 +67,22 @@ void ShaderHotReloader::AttachProgramRetireCallbacks(ShaderProgram& program) con
     callbacks.retireShaderModule = [ctx](rhi::ShaderModuleHandle handle) {
         if (ctx->deletionQueue != nullptr) {
             ctx->deletionQueue->Enqueue(handle, ctx->CurrentRetireTimeline());
+        } else if (ctx->device != nullptr) {
+            ctx->device->DestroyShaderModule(handle);
         }
     };
     callbacks.retireDescriptorSetLayout = [ctx](rhi::DescriptorSetLayoutHandle handle) {
         if (ctx->deletionQueue != nullptr) {
             ctx->deletionQueue->Enqueue(handle, ctx->CurrentRetireTimeline());
+        } else if (ctx->device != nullptr) {
+            ctx->device->DestroyDescriptorSetLayout(handle);
         }
     };
     callbacks.retirePipelineLayout = [ctx](rhi::PipelineLayoutHandle handle) {
         if (ctx->deletionQueue != nullptr) {
             ctx->deletionQueue->Enqueue(handle, ctx->CurrentRetireTimeline());
+        } else if (ctx->device != nullptr) {
+            ctx->device->DestroyPipelineLayout(handle);
         }
     };
     program.SetRetireCallbacks(std::move(callbacks));
@@ -79,6 +96,8 @@ void ShaderHotReloader::AttachInstanceRetireCallbacks(MaterialInstance& instance
     instance.SetBufferRetireCallback([ctx](rhi::BufferHandle handle) {
         if (ctx->deletionQueue != nullptr) {
             ctx->deletionQueue->Enqueue(handle, ctx->CurrentRetireTimeline());
+        } else if (ctx->device != nullptr) {
+            ctx->device->DestroyBuffer(handle);
         }
     });
     instance.SetDescriptorPoolRetireCallback([ctx](std::unique_ptr<rhi::RhiDescriptorPool> pool) {
@@ -90,6 +109,8 @@ void ShaderHotReloader::AttachInstanceRetireCallbacks(MaterialInstance& instance
                     sharedPool.reset();
                 },
                 ctx->CurrentRetireTimeline());
+        } else {
+            pool.reset();
         }
     });
 }
@@ -159,6 +180,7 @@ void ShaderHotReloader::RegisterProgram(
     const ShaderCompileRequest& request,
     std::shared_ptr<ShaderProgram> program,
     std::function<void(std::shared_ptr<ShaderProgram>)> onProgramReplaced) {
+    threadAffinity_.AssertOwnerThread("ShaderHotReloader::RegisterProgram");
     if (program == nullptr || !program->IsValid()) {
         EmitDiagnostic(
             rhi::DiagnosticSeverity::Warn,
@@ -187,6 +209,7 @@ void ShaderHotReloader::RegisterProgram(
 }
 
 void ShaderHotReloader::TrackMaterial(std::shared_ptr<Material> material, PassTag pass) {
+    threadAffinity_.AssertOwnerThread("ShaderHotReloader::TrackMaterial");
     if (material == nullptr) {
         return;
     }
@@ -202,6 +225,7 @@ void ShaderHotReloader::TrackMaterial(std::shared_ptr<Material> material, PassTa
 }
 
 void ShaderHotReloader::TrackMaterialInstance(MaterialInstance* instance) {
+    threadAffinity_.AssertOwnerThread("ShaderHotReloader::TrackMaterialInstance");
     if (instance == nullptr) {
         return;
     }
@@ -212,6 +236,7 @@ void ShaderHotReloader::TrackMaterialInstance(MaterialInstance* instance) {
 }
 
 void ShaderHotReloader::UntrackMaterialInstance(MaterialInstance* instance) {
+    threadAffinity_.AssertOwnerThread("ShaderHotReloader::UntrackMaterialInstance");
     instances_.erase(
         std::remove(instances_.begin(), instances_.end(), instance),
         instances_.end());
@@ -310,6 +335,7 @@ bool ShaderHotReloader::ReloadEntry(TrackedProgram& entry, HotReloadReport& repo
 }
 
 HotReloadReport ShaderHotReloader::ReloadProgram(std::string_view name) {
+    threadAffinity_.AssertOwnerThread("ShaderHotReloader::ReloadProgram");
     HotReloadReport report{};
     for (auto& entry : programs_) {
         if (entry.name == name) {
@@ -321,6 +347,7 @@ HotReloadReport ShaderHotReloader::ReloadProgram(std::string_view name) {
 }
 
 HotReloadReport ShaderHotReloader::ReloadAll() {
+    threadAffinity_.AssertOwnerThread("ShaderHotReloader::ReloadAll");
     HotReloadReport report{};
     for (auto& entry : programs_) {
         (void)ReloadEntry(entry, report);
@@ -329,6 +356,7 @@ HotReloadReport ShaderHotReloader::ReloadAll() {
 }
 
 HotReloadReport ShaderHotReloader::PollAndReload() {
+    threadAffinity_.AssertOwnerThread("ShaderHotReloader::PollAndReload");
     HotReloadReport report{};
     for (auto& entry : programs_) {
         if (HasAnyDependencyChanged(entry)) {
@@ -339,6 +367,7 @@ HotReloadReport ShaderHotReloader::PollAndReload() {
 }
 
 HotReloadReport ShaderHotReloader::PollAndReloadIfDue(double deltaSeconds) {
+    threadAffinity_.AssertOwnerThread("ShaderHotReloader::PollAndReloadIfDue");
     if (!autoPollEnabled_) {
         return {};
     }
@@ -360,6 +389,7 @@ std::shared_ptr<ShaderProgram> ShaderHotReloader::GetProgram(std::string_view na
 }
 
 void ShaderHotReloader::Clear() {
+    threadAffinity_.AssertOwnerThread("ShaderHotReloader::Clear");
     programs_.clear();
     materials_.clear();
     instances_.clear();

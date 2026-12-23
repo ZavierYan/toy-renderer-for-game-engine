@@ -5,6 +5,7 @@
 #include <renderer/shader/material_instance.hpp>
 #include <renderer/shader/shader_program.hpp>
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string_view>
@@ -14,7 +15,7 @@ namespace renderer {
 struct ForwardBlackboardData {
     RGTextureHandle sceneColorHDR{};
     RGTextureHandle sceneDepth{};
-    RGTextureHandle swapchainBackbuffer{};
+    RGTextureHandle swapchainImage{};
 };
 
 struct ForwardRenderPathConfig {
@@ -53,11 +54,16 @@ public:
         const RenderView& view,
         const RenderPathContext& ctx) override;
 
-    [[nodiscard]] const ForwardRenderPathStats& GetLastFrameStats() const noexcept { return lastStats_; }
+    [[nodiscard]] ForwardRenderPathStats GetLastFrameStats() const noexcept {
+        ForwardRenderPathStats stats = lastStats_;
+        stats.submittedDrawCount = submittedDrawCount_.load(std::memory_order_relaxed);
+        return stats;
+    }
 
 private:
     ForwardRenderPathConfig config_{};
     ForwardRenderPathStats lastStats_{};
+    std::atomic<uint32_t> submittedDrawCount_{0u};
 };
 
 } // namespace renderer

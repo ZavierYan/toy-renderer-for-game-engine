@@ -78,7 +78,6 @@ struct WindowState {
 
     int pendingShaderMode = -1; // 0=Original PBR, 1=PBR Override, 2=StylizedToon, 3=DebugNormalUv
     bool manualHotReloadRequested = false;
-    bool toggleAutoPollRequested = false;
     bool printProfileSnapshotRequested = false;
     bool dumpRenderGraphRequested = false;
 };
@@ -112,8 +111,6 @@ void KeyCallback(GLFWwindow* window, int key, int /*scancode*/, int action, int 
             state->pendingShaderMode = 3;
         } else if (key == GLFW_KEY_F5) {
             state->manualHotReloadRequested = true;
-        } else if (key == GLFW_KEY_F6) {
-            state->toggleAutoPollRequested = true;
         } else if (key == GLFW_KEY_P) {
             state->printProfileSnapshotRequested = true;
         } else if (key == GLFW_KEY_G) {
@@ -195,6 +192,8 @@ std::filesystem::path ResolveShaderRoot(const char* argv0) {
 struct CliOptions {
     uint64_t smokeFrames = 0u;
     std::filesystem::path modelPath;
+    bool hotReloadPoll = false;
+    int validationOverride = 0; // 0=tier default, 1=--validation, -1=--no-validation
 };
 
 CliOptions ParseCli(int argc, char** argv) {
@@ -207,6 +206,12 @@ CliOptions ParseCli(int argc, char** argv) {
             opts.smokeFrames = std::strtoull(std::string(arg.substr(kSmokePrefix.size())).c_str(), nullptr, 10);
         } else if (arg == "--smoke-acceptance") {
             opts.smokeFrames = 50u;
+        } else if (arg == "--hot-reload-poll") {
+            opts.hotReloadPoll = true;
+        } else if (arg == "--validation") {
+            opts.validationOverride = 1;
+        } else if (arg == "--no-validation") {
+            opts.validationOverride = -1;
         } else if (arg.starts_with(kModelPrefix)) {
             opts.modelPath = std::filesystem::path(arg.substr(kModelPrefix.size()));
         } else if (arg == "--model" && i + 1 < argc) {
@@ -330,6 +335,11 @@ int main(int argc, char** argv) {
     {
         renderer::rhi::DeviceDesc deviceDesc{};
         deviceDesc.diagnostics = &diagnostics;
+        if (cli.validationOverride > 0) {
+            deviceDesc.validationMode = renderer::rhi::ValidationMode::EnabledBestEffort;
+        } else if (cli.validationOverride < 0) {
+            deviceDesc.validationMode = renderer::rhi::ValidationMode::Disabled;
+        }
         auto device = renderer::rhi::CreateVulkanDevice(deviceDesc);
         if (!device) {
             diagnostics.Emit(
@@ -431,15 +441,39 @@ int main(int argc, char** argv) {
                 auto toonProgram = renderer::ShaderProgram::Create(*device, toonCompiled, &diagnostics);
                 auto debugProgram = renderer::ShaderProgram::Create(*device, debugCompiled, &diagnostics);
                 auto toneProgram = renderer::ShaderProgram::Create(*device, toneCompiled, &diagnostics);
-                if (!pbrProgram || !toonProgram || !debugProgram || !toneProgram) {
+                if (!toneProgram) {
                     diagnostics.Emit(
                         renderer::rhi::DiagnosticSubsystem::Shader,
                         renderer::rhi::DiagnosticSeverity::Error,
-                        "Failed to compile or create core Slang ShaderPrograms");
+                        "Failed to compile or create ToneMapAces ShaderProgram");
                     exitCode = 1;
                 } else {
                     renderer::ImmutableSamplerPool samplerPool(*device);
                     renderer::PipelineCache pipelineCache(*device, &shaderCompiler, &diagnostics);
+
+                    // Graceful ErrorFallback if any forward shader fails initial compilation.
+                    if (!pbrProgram) {
+                        diagnostics.Emit(
+                            renderer::rhi::DiagnosticSubsystem::Shader,
+                            renderer::rhi::DiagnosticSeverity::Warn,
+                            "PbrMetallicRoughness failed initial compile; falling back to ErrorFallback");
+                        pbrProgram = pipelineCache.GetErrorFallbackProgram();
+                    }
+                    if (!toonProgram) {
+                        diagnostics.Emit(
+                            renderer::rhi::DiagnosticSubsystem::Shader,
+                            renderer::rhi::DiagnosticSeverity::Warn,
+                            "StylizedToon failed initial compile; falling back to ErrorFallback");
+                        toonProgram = pipelineCache.GetErrorFallbackProgram();
+                    }
+                    if (!debugProgram) {
+                        diagnostics.Emit(
+                            renderer::rhi::DiagnosticSubsystem::Shader,
+                            renderer::rhi::DiagnosticSeverity::Warn,
+                            "DebugNormalUv failed initial compile; falling back to ErrorFallback");
+                        debugProgram = pipelineCache.GetErrorFallbackProgram();
+                    }
+
                     renderer::ShaderHotReloader hotReloader(renderer::ShaderHotReloaderConfig{
                         .device = device.get(),
                         .compiler = &shaderCompiler,
@@ -447,7 +481,7 @@ int main(int argc, char** argv) {
                         .deletionQueue = &deletionQueue,
                         .timeline = &timeline,
                         .diagnostics = &diagnostics,
-                        .autoPollEnabled = true,
+                        .autoPollEnabled = cli.hotReloadPoll,
                         .autoPollIntervalSeconds = 0.5,
                     });
 
@@ -886,15 +920,6 @@ int main(int argc, char** argv) {
                         if (windowState.pendingShaderMode >= 0) {
                             applyShaderMode(windowState.pendingShaderMode);
                             windowState.pendingShaderMode = -1;
-                        }
-                        if (windowState.toggleAutoPollRequested) {
-                            windowState.toggleAutoPollRequested = false;
-                            hotReloader.SetAutoPollEnabled(!hotReloader.IsAutoPollEnabled());
-                            diagnostics.Emit(
-                                renderer::rhi::DiagnosticSubsystem::Host,
-                                renderer::rhi::DiagnosticSeverity::Info,
-                                std::string("Shader auto-poll hot-reload ") +
-                                    (hotReloader.IsAutoPollEnabled() ? "ENABLED" : "DISABLED"));
                         }
                         if (windowState.manualHotReloadRequested) {
                             windowState.manualHotReloadRequested = false;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <renderer/frame/frame_timeline.hpp>
 #include <renderer/rhi/handle.hpp>
 #include <renderer/rhi/rhi.hpp>
 #include <renderer/rhi/types.hpp>
@@ -80,6 +81,10 @@ public:
     // Startup/test helper: records all pending uploads, submits on Graphics queue, waits, and reclaims.
     // If timelineSemaphore is valid, signals and waits on it; otherwise falls back to WaitIdle().
     void FlushAndWait(rhi::TimelineSemaphoreHandle timelineSemaphore = {});
+
+    // FrameTimeline-synchronized FlushAndWait: advances FrameTimeline::currentValue_ cleanly so
+    // the timeline counter stays in sync with GPU signals.
+    void FlushAndWait(FrameTimeline& timeline);
 
     [[nodiscard]] size_t GetPendingUploadCount() const;
     [[nodiscard]] size_t GetActiveChunkCount() const;

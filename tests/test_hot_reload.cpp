@@ -639,3 +639,76 @@ struct VsOut { float4 clip : SV_Position; };
     }
     CHECK(device.GetLiveResourceCount() == 0u);
 }
+
+TEST_CASE("ShaderHotReloader destructor detaches retire callbacks cleanly on non-standard teardown order") {
+    renderer::rhi::DiagnosticSink diagnostics;
+    renderer::rhi::NullRhiDevice device(renderer::rhi::DeviceDesc{.diagnostics = &diagnostics});
+
+    {
+        renderer::ShaderCompiler compiler(renderer::ShaderCompilerConfig{
+            .enableDiskCache = false,
+            .diagnostics = &diagnostics,
+        });
+
+        constexpr std::string_view kSrc = R"SLANG(
+struct Params {
+    float4 tint;
+};
+[[vk::binding(0, 2)]] ParameterBlock<Params> gMaterial;
+struct VsIn { float3 pos : POSITION; };
+struct VsOut { float4 clip : SV_Position; };
+[shader("vertex")] VsOut vsMain(VsIn i) { VsOut o; o.clip = float4(i.pos, 1.0); return o; }
+[shader("fragment")] float4 fsMain(VsOut i) : SV_Target0 { return gMaterial.tint; }
+)SLANG";
+
+        const renderer::ShaderCompileRequest req{
+            .name = "TeardownSafetyTest",
+            .inlineSource = std::string(kSrc),
+            .stages = {
+                {renderer::rhi::ShaderStage::Vertex, "vsMain"},
+                {renderer::rhi::ShaderStage::Fragment, "fsMain"},
+            },
+        };
+        const auto compiled = compiler.Compile(req);
+        REQUIRE(compiled.success);
+
+        renderer::PipelineCache pipelineCache(device, &compiler, &diagnostics);
+        auto prog = renderer::ShaderProgram::Create(device, compiled, &diagnostics);
+        REQUIRE(prog != nullptr);
+
+        auto mat = std::make_shared<renderer::Material>("TeardownMat");
+        mat->SetShaderProgram(renderer::PassTag::MainForward, prog);
+        auto inst = std::make_unique<renderer::MaterialInstance>(device, mat, 2u, &diagnostics);
+        REQUIRE(inst->SetVec4("tint", glm::vec4(1.0f, 0.5f, 0.25f, 1.0f)));
+        inst->SyncFrameSlot(0u);
+
+        renderer::PipelineAttachmentFormats fmts{};
+        fmts.colorFormats = {renderer::rhi::Format::R16G16B16A16_SFLOAT};
+        REQUIRE(pipelineCache.GetOrCreate(*mat, renderer::PassTag::MainForward, fmts).IsValid());
+
+        // Destroy FrameTimeline, DeferredDeletionQueue, and ShaderHotReloader BEFORE PipelineCache/MaterialInstance/ShaderProgram.
+        {
+            renderer::frame::FrameTimeline timeline(device, "TeardownTimeline");
+            renderer::frame::DeferredDeletionQueue deletionQueue(device);
+            renderer::ShaderHotReloader reloader(renderer::ShaderHotReloaderConfig{
+                .device = &device,
+                .compiler = &compiler,
+                .pipelineCache = &pipelineCache,
+                .deletionQueue = &deletionQueue,
+                .timeline = &timeline,
+                .diagnostics = &diagnostics,
+            });
+            reloader.RegisterProgram(req, prog);
+            reloader.TrackMaterial(mat, renderer::PassTag::MainForward);
+            reloader.TrackMaterialInstance(inst.get());
+        }
+
+        // Now tear down remaining objects: must NOT dereference destroyed timeline/deletionQueue and must NOT leak RHI resources!
+        pipelineCache.Clear();
+        inst.reset();
+        mat.reset();
+        prog.reset();
+    }
+
+    CHECK(device.GetLiveResourceCount() == 0u);
+}

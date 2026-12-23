@@ -5,6 +5,7 @@
 #include <renderer/frame/upload_manager.hpp>
 #include <renderer/graph/render_graph.hpp>
 #include <renderer/path/forward_render_path.hpp>
+#include <renderer/renderer.hpp>
 #include <renderer/rhi/diagnostics.hpp>
 #include <renderer/rhi/null_backend.hpp>
 #include <renderer/scene/mesh.hpp>
@@ -14,13 +15,16 @@
 #include <renderer/shader/material_instance.hpp>
 #include <renderer/shader/pipeline_cache.hpp>
 #include <renderer/shader/shader_compiler.hpp>
+#include <renderer/shader/shader_hot_reload.hpp>
 #include <renderer/shader/shader_program.hpp>
 
 #include <glm/gtc/matrix_transform.hpp>
 
+#include <atomic>
 #include <cmath>
 #include <filesystem>
 #include <memory>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -389,7 +393,7 @@ TEST_CASE("Real Slang compilation of PbrMetallicRoughness and ToneMapAces + Forw
         REQUIRE(bb != nullptr);
         CHECK(bb->sceneColorHDR.IsValid());
         CHECK(bb->sceneDepth.IsValid());
-        CHECK(bb->swapchainBackbuffer.IsValid());
+        CHECK(bb->swapchainImage.IsValid());
         CHECK(graph.GetTextureDesc(bb->sceneColorHDR).format == renderer::rhi::Format::R16G16B16A16_SFLOAT);
         CHECK(graph.GetTextureDesc(bb->sceneDepth).format == renderer::rhi::Format::D32_SFLOAT);
 
@@ -429,3 +433,252 @@ TEST_CASE("Real Slang compilation of PbrMetallicRoughness and ToneMapAces + Forw
 
     CHECK(device.GetLiveResourceCount() == 0u);
 }
+
+TEST_CASE("ErrorFallback.slang compiles and ForwardRenderPath renders with ErrorFallback when material ShaderProgram is null") {
+    const std::filesystem::path shaderRoot = GetShaderRoot();
+    const std::filesystem::path errorPath = shaderRoot / "forward" / "ErrorFallback.slang";
+    REQUIRE(std::filesystem::exists(errorPath));
+
+    renderer::rhi::DiagnosticSink diagnostics;
+    renderer::rhi::NullRhiDevice device(renderer::rhi::DeviceDesc{.diagnostics = &diagnostics});
+
+    {
+        renderer::ShaderCompiler compiler(renderer::ShaderCompilerConfig{
+            .searchPaths = {shaderRoot / "common", shaderRoot},
+            .enableDiskCache = false,
+            .diagnostics = &diagnostics,
+        });
+
+        const auto errorCompiled = compiler.Compile(renderer::ShaderCompileRequest{
+            .name = "ErrorFallbackFile",
+            .sourcePath = errorPath,
+            .stages = {
+                {renderer::rhi::ShaderStage::Vertex, "vsMain"},
+                {renderer::rhi::ShaderStage::Fragment, "fsMain"},
+            },
+        });
+        INFO(errorCompiled.diagnostics);
+        REQUIRE(errorCompiled.success);
+        CHECK(errorCompiled.reflection.ValidateGltfVertexInputs());
+        CHECK(errorCompiled.reflection.FindSet(0u) != nullptr);
+        CHECK(errorCompiled.reflection.FindSet(2u) == nullptr);
+        REQUIRE_FALSE(errorCompiled.reflection.pushConstantRanges.empty());
+        CHECK(errorCompiled.reflection.pushConstantRanges[0].size == 16u);
+
+        renderer::PipelineCache pipelineCache(device, &compiler, &diagnostics);
+        renderer::frame::UploadManager uploadManager(device);
+        auto mesh = renderer::Mesh::CreateFromDesc(device, uploadManager, MakeTwoSubmeshTriangleMesh());
+        REQUIRE(mesh != nullptr);
+        uploadManager.FlushAndWait();
+
+        // Material with intentionally null ShaderProgram
+        auto brokenMat = std::make_shared<renderer::Material>(
+            "BrokenMaterial",
+            renderer::RenderBucket::Opaque,
+            renderer::RenderState::OpaqueDefault());
+        renderer::MaterialInstance brokenInst(device, brokenMat, 2u, &diagnostics);
+
+        renderer::RenderScene scene;
+        REQUIRE(scene.AddObject(renderer::RenderObjectDesc{
+            .name = "BrokenObj",
+            .mesh = mesh.get(),
+            .worldMatrix = glm::mat4(1.0f),
+            .materialSlots = {&brokenInst, &brokenInst},
+        }).IsValid());
+
+        renderer::RenderGraph graph(device, &diagnostics);
+        renderer::frame::LinearUploadBuffer linearUpload(device);
+        auto descPool = device.CreateDescriptorPool(renderer::rhi::DescriptorPoolDesc{
+            .maxSets = 16u,
+            .poolSizes = {
+                {renderer::rhi::DescriptorType::UniformBuffer, 16u},
+                {renderer::rhi::DescriptorType::StorageBuffer, 16u},
+            },
+            .debugName = "FallbackTestPool",
+        });
+        auto cmdPool = device.CreateCommandPool(renderer::rhi::QueueType::Graphics);
+        const renderer::rhi::TextureHandle fakeSwap = device.CreateTexture(renderer::rhi::TextureDesc{
+            .width = 320u,
+            .height = 180u,
+            .format = renderer::rhi::Format::B8G8R8A8_SRGB,
+            .usage = renderer::rhi::TextureUsageFlags::ColorAttachment,
+            .debugName = "SwapchainImage",
+        });
+
+        renderer::ForwardRenderPath forwardPath(renderer::ForwardRenderPathConfig{
+            .toneMapProgram = nullptr,
+            .samplerPool = nullptr,
+            .diagnostics = &diagnostics,
+        });
+
+        const renderer::RenderView view = renderer::RenderView::Create(
+            glm::vec3(0.0f, 0.0f, 3.0f),
+            glm::vec3(0.0f, 0.0f, 0.0f),
+            glm::vec3(0.0f, 1.0f, 0.0f),
+            glm::radians(60.0f),
+            320u,
+            180u);
+
+        renderer::RenderPathContext pathCtx{};
+        pathCtx.device = &device;
+        pathCtx.pipelineCache = &pipelineCache;
+        pathCtx.linearUpload = &linearUpload;
+        pathCtx.transientDescriptorPool = descPool.get();
+        pathCtx.swapchainTexture = fakeSwap;
+        pathCtx.swapchainFormat = renderer::rhi::Format::B8G8R8A8_SRGB;
+        pathCtx.swapchainWidth = 320u;
+        pathCtx.swapchainHeight = 180u;
+        pathCtx.frameSlot = 0u;
+
+        graph.Reset();
+        forwardPath.BuildGraph(graph, scene, view, pathCtx);
+        REQUIRE(graph.Compile());
+
+        auto* cmd = cmdPool->AllocateCommandList();
+        cmd->Begin();
+        graph.Execute(*cmd);
+        cmd->End();
+
+        // Both submeshes MUST be drawn using ErrorFallback instead of skipped!
+        CHECK(forwardPath.GetLastFrameStats().extractedDrawCount == 2u);
+        CHECK(forwardPath.GetLastFrameStats().submittedDrawCount == 2u);
+        CHECK(pipelineCache.GetErrorFallbackProgram() != nullptr);
+        CHECK(pipelineCache.GetCachedPipelineCount() == 1u);
+
+        device.DestroyTexture(fakeSwap);
+    }
+    CHECK(device.GetLiveResourceCount() == 0u);
+}
+
+TEST_CASE("Renderer facade runs BeginFrame/Render/EndFrame end-to-end under NullRhiDevice") {
+    const std::filesystem::path shaderRoot = GetShaderRoot();
+    renderer::rhi::DiagnosticSink diagnostics;
+    renderer::rhi::NullRhiDevice device(renderer::rhi::DeviceDesc{.diagnostics = &diagnostics});
+
+    renderer::rhi::DeviceCapabilities caps = device.GetCapabilities();
+    caps.supportsTimestampQueries = true;
+    caps.timestampPeriodNs = 1000.0f;
+    device.SetCapabilitiesForTesting(caps);
+
+    {
+        renderer::ShaderCompiler compiler(renderer::ShaderCompilerConfig{
+            .searchPaths = {shaderRoot / "common", shaderRoot},
+            .enableDiskCache = false,
+            .diagnostics = &diagnostics,
+        });
+
+        const auto toneCompiled = compiler.Compile(renderer::ShaderCompileRequest{
+            .name = "ToneMapAces",
+            .sourcePath = shaderRoot / "postprocess" / "ToneMapAces.slang",
+            .stages = {
+                {renderer::rhi::ShaderStage::Vertex, "vsMain"},
+                {renderer::rhi::ShaderStage::Fragment, "fsMain"},
+            },
+        });
+        REQUIRE(toneCompiled.success);
+        auto toneProgram = renderer::ShaderProgram::Create(device, toneCompiled, &diagnostics);
+        REQUIRE(toneProgram != nullptr);
+
+        renderer::RendererConfig cfg{};
+        cfg.swapchainDesc = renderer::rhi::SwapchainDesc{
+            .window = renderer::rhi::NativeWindowHandle{.platform = renderer::rhi::NativeWindowPlatform::Headless},
+            .width = 640u,
+            .height = 360u,
+            .format = renderer::rhi::Format::B8G8R8A8_SRGB,
+            .imageCount = 3u,
+            .vsync = true,
+        };
+        cfg.framesInFlight = 2u;
+        cfg.enableProfiling = true;
+        cfg.shaderCompiler = &compiler;
+        cfg.diagnostics = &diagnostics;
+
+        renderer::Renderer renderer(device, cfg);
+        REQUIRE(renderer.IsValid());
+
+        auto mesh = renderer::Mesh::CreateFromDesc(device, renderer.GetUploadManager(), MakeTwoSubmeshTriangleMesh());
+        REQUIRE(mesh != nullptr);
+
+        // Material using null ShaderProgram -> exercises ErrorFallback seamlessly inside Renderer::Render
+        auto mat = std::make_shared<renderer::Material>("FacadeMat");
+        renderer::MaterialInstance inst(device, mat, 2u, &diagnostics);
+
+        renderer::RenderScene scene;
+        REQUIRE(scene.AddObject(renderer::RenderObjectDesc{
+            .name = "FacadeHero",
+            .mesh = mesh.get(),
+            .worldMatrix = glm::mat4(1.0f),
+            .materialSlots = {&inst, &inst},
+        }).IsValid());
+
+        renderer::ImmutableSamplerPool samplerPool(device);
+        renderer::ForwardRenderPath forwardPath(renderer::ForwardRenderPathConfig{
+            .toneMapProgram = toneProgram,
+            .samplerPool = &samplerPool,
+            .diagnostics = &diagnostics,
+        });
+
+        const renderer::RenderView view = renderer::RenderView::Create(
+            glm::vec3(0.0f, 0.0f, 3.0f),
+            glm::vec3(0.0f, 0.0f, 0.0f),
+            glm::vec3(0.0f, 1.0f, 0.0f),
+            glm::radians(60.0f),
+            640u,
+            360u);
+
+        for (int frame = 0; frame < 3; ++frame) {
+            REQUIRE(renderer.BeginFrame(16.0));
+            REQUIRE(renderer.Render(scene, view, forwardPath));
+            REQUIRE(renderer.EndFrame());
+        }
+
+        const auto& snap = renderer.GetLastProfileSnapshot();
+        CHECK(snap.frameIndex == 3u);
+        CHECK(snap.renderGraphCompiledPasses == 2u);
+        CHECK(snap.FindGpuPassMs("MainForwardPass") > 0.0);
+        CHECK(snap.FindGpuPassMs("PostProcessPass") > 0.0);
+
+        const std::string rgDump = renderer.DumpLastRenderGraphText();
+        CHECK(rgDump.find("MainForwardPass") != std::string::npos);
+        CHECK(rgDump.find("PostProcessPass") != std::string::npos);
+
+        // Minimized 0x0 skips BeginFrame cleanly, then Resize recovers.
+        REQUIRE(renderer.Resize(0u, 0u));
+        CHECK_FALSE(renderer.BeginFrame(16.0));
+        REQUIRE(renderer.Resize(800u, 600u));
+        REQUIRE(renderer.BeginFrame(16.0));
+        REQUIRE(renderer.Render(scene, view, forwardPath));
+        REQUIRE(renderer.EndFrame());
+
+        renderer.WaitIdle();
+        forwardPath.SetToneMapProgram(nullptr);
+        toneProgram.reset();
+        mesh.reset();
+        renderer.Shutdown();
+    }
+
+    CHECK(device.GetLiveResourceCount() == 0u);
+}
+
+#if defined(RENDERER_ENABLE_THREAD_ASSERTIONS) && RENDERER_ENABLE_THREAD_ASSERTIONS
+TEST_CASE("Debug thread-affinity guards catch cross-thread mutations on RenderGraph, RenderScene, and ShaderHotReloader") {
+    renderer::rhi::NullRhiDevice device;
+    renderer::RenderGraph graph(device);
+    renderer::RenderScene scene;
+    renderer::ShaderHotReloader reloader(renderer::ShaderHotReloaderConfig{.device = &device});
+
+    std::atomic<uint32_t> violations{0u};
+    renderer::frame::ScopedThreadAffinityViolationHandler guard([&](std::string_view) {
+        ++violations;
+    });
+
+    std::thread worker([&]() {
+        graph.Reset();
+        scene.Clear();
+        (void)reloader.PollAndReload();
+    });
+    worker.join();
+
+    CHECK(violations.load() >= 3u);
+}
+#endif

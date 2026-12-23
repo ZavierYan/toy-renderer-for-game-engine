@@ -1065,3 +1065,99 @@ TEST_CASE("RenderGraph handles WAW barriers, skips redundant read-read barriers,
     device.DestroyTexture(historyTex);
     CHECK(device.GetLiveResourceCount() == 0u);
 }
+
+TEST_CASE("RenderGraph tracks physical handle state across aliased transient resources in the same frame") {
+    NullRhiDevice device;
+    {
+        RenderGraph graph(device);
+
+        const TextureDesc transientDesc{
+            .width = 256u,
+            .height = 256u,
+            .format = Format::R16G16B16A16_SFLOAT,
+            .usage = TextureUsageFlags::ColorAttachment | TextureUsageFlags::Sampled,
+            .debugName = "TransientRT",
+        };
+        const BufferDesc transientBufDesc{
+            .size = 1024u,
+            .usage = BufferUsageFlags::Storage,
+            .debugName = "TransientBuf",
+        };
+
+        struct PassData {
+            RGTextureHandle tex{};
+            RGBufferHandle buf{};
+        };
+
+        // Pass 0 writes texA (ColorAttachment) and bufA (ShaderWrite)
+        const auto& p0 = graph.AddPass<PassData>(
+            "WriteA",
+            QueueType::Graphics,
+            [&](PassBuilder& b, PassData& d) {
+                d.tex = b.CreateTexture(transientDesc);
+                d.buf = b.CreateBuffer(transientBufDesc);
+                d.tex = b.SetColorAttachment(d.tex);
+                d.buf = b.Write(d.buf, ResourceState::ShaderWrite);
+                b.SetSideEffect(true);
+            },
+            [](const PassData&, const RenderGraphContext&, RhiCommandList&) {});
+
+        // Pass 1 reads texA (ShaderRead) and bufA (ShaderRead) -> lifetime of A ends at order 1
+        graph.AddPass<PassData>(
+            "ReadA",
+            QueueType::Graphics,
+            [&](PassBuilder& b, PassData&) {
+                (void)b.Read(p0.tex, ResourceState::ShaderRead);
+                (void)b.Read(p0.buf, ResourceState::ShaderRead);
+                b.SetSideEffect(true);
+            },
+            [](const PassData&, const RenderGraphContext&, RhiCommandList&) {});
+
+        // Pass 2 creates texB & bufB with matching descriptors -> aliases A's physical handles at order 2!
+        const auto& p2 = graph.AddPass<PassData>(
+            "WriteB",
+            QueueType::Graphics,
+            [&](PassBuilder& b, PassData& d) {
+                d.tex = b.CreateTexture(transientDesc);
+                d.buf = b.CreateBuffer(transientBufDesc);
+                d.tex = b.SetColorAttachment(d.tex);
+                d.buf = b.Write(d.buf, ResourceState::ShaderWrite);
+                b.SetSideEffect(true);
+            },
+            [](const PassData&, const RenderGraphContext&, RhiCommandList&) {});
+
+        // Pass 3 reads texB & bufB
+        graph.AddPass<PassData>(
+            "ReadB",
+            QueueType::Graphics,
+            [&](PassBuilder& b, PassData&) {
+                (void)b.Read(p2.tex, ResourceState::ShaderRead);
+                (void)b.Read(p2.buf, ResourceState::ShaderRead);
+                b.SetSideEffect(true);
+            },
+            [](const PassData&, const RenderGraphContext&, RhiCommandList&) {});
+
+        REQUIRE(graph.Compile());
+        CHECK(graph.GetCompileStats().transientTexturesAllocated == 1u);
+        CHECK(graph.GetCompileStats().transientTexturesReused == 1u);
+        CHECK(graph.GetCompileStats().transientBuffersAllocated == 1u);
+        CHECK(graph.GetCompileStats().transientBuffersReused == 1u);
+        CHECK(graph.ResolveTexture(p0.tex) == graph.ResolveTexture(p2.tex));
+        CHECK(graph.ResolveBuffer(p0.buf) == graph.ResolveBuffer(p2.buf));
+
+        const auto& compiled = graph.GetCompiledPasses();
+        REQUIRE(compiled.size() == 4u);
+
+        // Pass 2 (WriteB) MUST transition from ShaderRead (A's last state), NOT Undefined!
+        REQUIRE(compiled[2].preBarriers.textureBarriers.size() == 1u);
+        CHECK(compiled[2].preBarriers.textureBarriers[0].texture == graph.ResolveTexture(p2.tex));
+        CHECK(compiled[2].preBarriers.textureBarriers[0].beforeState == ResourceState::ShaderRead);
+        CHECK(compiled[2].preBarriers.textureBarriers[0].afterState == ResourceState::ColorAttachment);
+
+        REQUIRE(compiled[2].preBarriers.bufferBarriers.size() == 1u);
+        CHECK(compiled[2].preBarriers.bufferBarriers[0].buffer == graph.ResolveBuffer(p2.buf));
+        CHECK(compiled[2].preBarriers.bufferBarriers[0].beforeState == ResourceState::ShaderRead);
+        CHECK(compiled[2].preBarriers.bufferBarriers[0].afterState == ResourceState::ShaderWrite);
+    }
+    CHECK(device.GetLiveResourceCount() == 0u);
+}

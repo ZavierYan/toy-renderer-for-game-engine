@@ -32,6 +32,7 @@ void ForwardRenderPath::BuildGraph(
     const RenderView& view,
     const RenderPathContext& ctx) {
     lastStats_ = {};
+    submittedDrawCount_.store(0u, std::memory_order_relaxed);
 
     if (ctx.swapchainWidth == 0u || ctx.swapchainHeight == 0u || !ctx.swapchainTexture.IsValid()) {
         return;
@@ -87,7 +88,7 @@ void ForwardRenderPath::BuildGraph(
     const rhi::Format depthFormat = config_.depthFormat;
     const uint32_t sampleCount = std::max(1u, config_.sampleCount);
 
-    const MainForwardPassData& forwardData = graph.AddPass<MainForwardPassData>(
+    (void)graph.AddPass<MainForwardPassData>(
         "MainForwardPass",
         rhi::QueueType::Graphics,
         [&](PassBuilder& builder, MainForwardPassData& data) {
@@ -166,6 +167,7 @@ void ForwardRenderPath::BuildGraph(
             rhi::BufferHandle boundVB{};
             rhi::BufferHandle boundIB{};
             rhi::IndexType boundIndexType = rhi::IndexType::Uint32;
+            uint32_t submittedDraws = 0u;
 
             for (const DrawItem& item : extracted->drawItems) {
                 if (item.mesh == nullptr || item.materialInstance == nullptr) {
@@ -175,13 +177,16 @@ void ForwardRenderPath::BuildGraph(
                 if (material == nullptr) {
                     continue;
                 }
-                const auto program = material->GetShaderProgram(PassTag::MainForward);
+                std::shared_ptr<ShaderProgram> program = material->GetShaderProgram(PassTag::MainForward);
                 if (program == nullptr || !program->IsValid()) {
-                    continue;
+                    program = ctx.pipelineCache->GetErrorFallbackProgram();
+                    if (program == nullptr || !program->IsValid()) {
+                        continue;
+                    }
                 }
 
                 const rhi::PipelineHandle pipeline =
-                    ctx.pipelineCache->GetOrCreate(*material, PassTag::MainForward, attachments);
+                    ctx.pipelineCache->GetOrCreate(program, material->GetRenderState(), attachments);
                 if (!pipeline.IsValid()) {
                     continue;
                 }
@@ -227,7 +232,7 @@ void ForwardRenderPath::BuildGraph(
                     }
                 }
 
-                // Bind Set 2 (MaterialInstance ParameterBlock).
+                // Bind Set 2 (MaterialInstance ParameterBlock) when the active program uses Set 2.
                 if (program->GetDescriptorSetLayout(2u).IsValid()) {
                     const rhi::DescriptorSetHandle set2 =
                         item.materialInstance->GetDescriptorSet(ctx.frameSlot);
@@ -260,13 +265,14 @@ void ForwardRenderPath::BuildGraph(
 
                 const Submesh& sm = item.mesh->GetSubmeshes()[item.submeshIndex];
                 cmd.DrawIndexed(sm.indexCount, 1u, sm.firstIndex, sm.vertexOffset, 0u);
-                ++lastStats_.submittedDrawCount;
+                ++submittedDraws;
             }
+            submittedDrawCount_.store(submittedDraws, std::memory_order_relaxed);
         });
 
     struct PostProcessPassData {
         RGTextureHandle sceneColorHDR{};
-        RGTextureHandle swapchainBackbuffer{};
+        RGTextureHandle swapchainImage{};
     };
 
     const float exposure = view.exposure;
@@ -283,26 +289,25 @@ void ForwardRenderPath::BuildGraph(
             swapDesc.sampleCount = 1u;
             swapDesc.usage = rhi::TextureUsageFlags::ColorAttachment;
             swapDesc.memoryUsage = rhi::MemoryUsage::GpuOnly;
-            swapDesc.debugName = "SwapchainBackbuffer";
+            swapDesc.debugName = "SwapchainImage";
 
-            data.swapchainBackbuffer = builder.ImportTexture(
+            data.swapchainImage = builder.ImportTexture(
                 ctx.swapchainTexture,
                 swapDesc,
                 rhi::ResourceState::Undefined,
                 rhi::ResourceState::Present);
 
-            data.sceneColorHDR = builder.Read(forwardData.sceneColorHDR, rhi::ResourceState::ShaderRead);
+            ForwardBlackboardData& bb = graph.GetBlackboard().Get<ForwardBlackboardData>();
+            data.sceneColorHDR = builder.Read(bb.sceneColorHDR, rhi::ResourceState::ShaderRead);
 
             RGColorAttachmentDesc outAtt{};
             outAtt.loadOp = rhi::LoadOp::DontCare;
             outAtt.storeOp = rhi::StoreOp::Store;
-            data.swapchainBackbuffer = builder.SetColorAttachment(data.swapchainBackbuffer, outAtt);
+            data.swapchainImage = builder.SetColorAttachment(data.swapchainImage, outAtt);
             builder.SetRenderArea(ctx.swapchainWidth, ctx.swapchainHeight);
             builder.SetSideEffect(true);
 
-            if (auto* bb = graph.GetBlackboard().TryGet<ForwardBlackboardData>()) {
-                bb->swapchainBackbuffer = data.swapchainBackbuffer;
-            }
+            bb.swapchainImage = data.swapchainImage;
         },
         [this, ctx, exposure, applySrgbEncode](
             const PostProcessPassData& data,

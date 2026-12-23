@@ -221,6 +221,17 @@ bool VulkanRhiDevice::CreateInstance(const DeviceDesc& desc) {
     if (HasExtension(availableExtensions, VK_KHR_WIN32_SURFACE_EXTENSION_NAME)) {
         enabledExtensions.push_back(VK_KHR_WIN32_SURFACE_EXTENSION_NAME);
     }
+#elif defined(__APPLE__)
+    if (HasExtension(availableExtensions, "VK_EXT_metal_surface")) {
+        enabledExtensions.push_back("VK_EXT_metal_surface");
+    }
+#elif defined(__linux__)
+    if (HasExtension(availableExtensions, "VK_KHR_xlib_surface")) {
+        enabledExtensions.push_back("VK_KHR_xlib_surface");
+    }
+    if (HasExtension(availableExtensions, "VK_KHR_wayland_surface")) {
+        enabledExtensions.push_back("VK_KHR_wayland_surface");
+    }
 #endif
 
 #if defined(RENDERER_ENABLE_DEBUG_UTILS) && RENDERER_ENABLE_DEBUG_UTILS
@@ -941,10 +952,10 @@ void VulkanRhiDevice::DestroyShaderModule(ShaderModuleHandle handle) {
 DescriptorSetLayoutHandle VulkanRhiDevice::CreateDescriptorSetLayout(const DescriptorSetLayoutDesc& desc) {
     std::vector<VkDescriptorSetLayoutBinding> vkBindings;
     std::vector<VkDescriptorBindingFlags> vkBindingFlags;
-    std::vector<VkSampler> immutableSamplers;
+    std::vector<std::vector<VkSampler>> immutableSamplerArrays;
     vkBindings.reserve(desc.bindings.size());
     vkBindingFlags.reserve(desc.bindings.size());
-    immutableSamplers.reserve(desc.bindings.size());
+    immutableSamplerArrays.reserve(desc.bindings.size());
 
     bool hasAnyBindingFlags = false;
     for (const auto& b : desc.bindings) {
@@ -954,11 +965,11 @@ DescriptorSetLayoutHandle VulkanRhiDevice::CreateDescriptorSetLayout(const Descr
         binding.descriptorCount = b.count;
         binding.stageFlags = ToVkShaderStageFlags(b.stageFlags);
 
-        if (b.immutableSampler.IsValid()) {
+        if (b.immutableSampler.IsValid() && b.count > 0u) {
             VulkanSamplerEntry sampEntry{};
             if (TryGetSampler(b.immutableSampler, sampEntry)) {
-                immutableSamplers.push_back(sampEntry.sampler);
-                binding.pImmutableSamplers = &immutableSamplers.back();
+                immutableSamplerArrays.emplace_back(b.count, sampEntry.sampler);
+                binding.pImmutableSamplers = immutableSamplerArrays.back().data();
             }
         }
         vkBindings.push_back(binding);
@@ -1029,11 +1040,18 @@ void VulkanRhiDevice::DestroyDescriptorSetLayout(DescriptorSetLayoutHandle handl
 PipelineLayoutHandle VulkanRhiDevice::CreatePipelineLayout(const PipelineLayoutDesc& desc) {
     std::vector<VkDescriptorSetLayout> vkSetLayouts;
     vkSetLayouts.reserve(desc.setLayouts.size());
-    for (const DescriptorSetLayoutHandle h : desc.setLayouts) {
+    for (size_t i = 0; i < desc.setLayouts.size(); ++i) {
+        const DescriptorSetLayoutHandle h = desc.setLayouts[i];
         VulkanDescriptorSetLayoutEntry setEntry{};
-        if (TryGetDescriptorSetLayout(h, setEntry)) {
-            vkSetLayouts.push_back(setEntry.layout);
+        if (!TryGetDescriptorSetLayout(h, setEntry)) {
+            EmitDiagnostic(
+                DiagnosticSubsystem::Rhi,
+                DiagnosticSeverity::Error,
+                "CreatePipelineLayout failed: invalid or stale DescriptorSetLayoutHandle at set index " +
+                    std::to_string(i));
+            return {};
         }
+        vkSetLayouts.push_back(setEntry.layout);
     }
 
     std::vector<VkPushConstantRange> vkRanges;

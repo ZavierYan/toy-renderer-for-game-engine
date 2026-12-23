@@ -1,5 +1,6 @@
 #pragma once
 
+#include <renderer/frame/thread_affinity.hpp>
 #include <renderer/graph/frame_arena.hpp>
 #include <renderer/graph/frame_blackboard.hpp>
 #include <renderer/graph/pass_builder.hpp>
@@ -81,6 +82,7 @@ public:
 
     void SetTaskScheduler(TaskScheduler* scheduler) noexcept;
     [[nodiscard]] TaskScheduler& GetTaskScheduler() const noexcept;
+    void BindOwnerThread() noexcept { threadAffinity_.BindCurrentThread(); }
 
     [[nodiscard]] FrameBlackboard& GetBlackboard() noexcept { return blackboard_; }
     [[nodiscard]] const FrameBlackboard& GetBlackboard() const noexcept { return blackboard_; }
@@ -308,13 +310,16 @@ private:
         const PassNode& pass,
         uint32_t workerIndex,
         rhi::RhiCommandList& cmd,
-        GpuProfiler* profiler = nullptr) const;
+        GpuProfiler* profiler = nullptr,
+        bool useReservedProfilerScope = false,
+        uint32_t reservedProfilerScope = std::numeric_limits<uint32_t>::max()) const;
     void EmitDiagnostic(rhi::DiagnosticSeverity severity, std::string_view message) const;
 
     rhi::RhiDevice& device_;
     rhi::DiagnosticSink* diagnostics_ = nullptr;
     InlineTaskScheduler defaultScheduler_{};
     TaskScheduler* scheduler_ = nullptr;
+    frame::ThreadAffinityGuard threadAffinity_{};
 
     FrameArena arena_{};
     FrameBlackboard blackboard_{};

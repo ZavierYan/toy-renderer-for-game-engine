@@ -56,6 +56,13 @@ public:
     // Records an end timestamp for the scope returned by BeginPass().
     void EndPass(rhi::RhiCommandList& cmd, uint32_t scopeIndex);
 
+    // Pre-reserves a deterministic scope and query pair on the Render-Owner thread before parallel recording.
+    [[nodiscard]] uint32_t ReservePassScope(std::string_view passName);
+
+    // Thread-safe timestamp writes for a pre-reserved scope (reads immutable slot metadata only).
+    void WriteReservedPassBegin(rhi::RhiCommandList& cmd, uint32_t scopeIndex) const;
+    void WriteReservedPassEnd(rhi::RhiCommandList& cmd, uint32_t scopeIndex) const;
+
     // Destroys owned QueryPools immediately (also invoked automatically by ~GpuProfiler).
     void Shutdown();
 

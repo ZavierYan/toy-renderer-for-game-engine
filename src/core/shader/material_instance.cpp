@@ -379,6 +379,20 @@ bool MaterialInstance::SetVec4(std::string_view name, const glm::vec4& value) {
 }
 
 bool MaterialInstance::SetMat3(std::string_view name, const glm::mat3& value) {
+    const ShaderReflection* refl = GetPrimaryReflection();
+    if (refl != nullptr) {
+        if (const ReflectedMaterialParam* param = refl->FindMaterialParam(name);
+            param != nullptr && param->type == ShaderValueType::Mat3 && param->byteSize >= 44u) {
+            // std140/HLSL-cbuffer matrix layout: 3 columns padded to 16-byte vec4 stride (44 or 48 bytes).
+            const glm::vec4 packed[3] = {
+                glm::vec4(value[0], 0.0f),
+                glm::vec4(value[1], 0.0f),
+                glm::vec4(value[2], 0.0f),
+            };
+            const size_t writeBytes = std::min<size_t>(sizeof(packed), param->byteSize);
+            return SetUniformRaw(name, ShaderValueType::Mat3, packed, writeBytes);
+        }
+    }
     return SetUniformRaw(name, ShaderValueType::Mat3, &value, sizeof(value));
 }
 

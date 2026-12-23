@@ -1,6 +1,7 @@
 #pragma once
 
 #include <renderer/asset/mesh_desc.hpp>
+#include <renderer/frame/thread_affinity.hpp>
 #include <renderer/rhi/handle.hpp>
 #include <renderer/rhi/handle_pool.hpp>
 #include <renderer/scene/mesh.hpp>
@@ -110,16 +111,16 @@ public:
     bool SetOverrideMaterial(RenderObjectHandle handle, MaterialInstance* overrideMaterial);
     bool SetVisible(RenderObjectHandle handle, bool visible);
 
-    void SetGlobalOverrideMaterial(MaterialInstance* overrideMaterial) noexcept {
-        globalOverrideMaterial_ = overrideMaterial;
-    }
+    void SetGlobalOverrideMaterial(MaterialInstance* overrideMaterial) noexcept;
     [[nodiscard]] MaterialInstance* GetGlobalOverrideMaterial() const noexcept {
         return globalOverrideMaterial_;
     }
 
-    void SetEnvironment(const SceneEnvironment& env) noexcept { environment_ = env; }
+    void SetEnvironment(const SceneEnvironment& env) noexcept;
     [[nodiscard]] const SceneEnvironment& GetEnvironment() const noexcept { return environment_; }
-    [[nodiscard]] SceneEnvironment& GetEnvironment() noexcept { return environment_; }
+    [[nodiscard]] SceneEnvironment& GetEnvironment() noexcept;
+
+    void BindOwnerThread() noexcept { threadAffinity_.BindCurrentThread(); }
 
     [[nodiscard]] uint32_t GetObjectCount() const noexcept { return objects_.LiveCount(); }
     [[nodiscard]] asset::Aabb ComputeWorldBounds() const noexcept;
@@ -145,6 +146,7 @@ private:
     rhi::HandlePool<RenderObjectHandle, RenderObjectEntry> objects_;
     MaterialInstance* globalOverrideMaterial_ = nullptr;
     SceneEnvironment environment_{};
+    frame::ThreadAffinityGuard threadAffinity_{};
 };
 
 } // namespace renderer
