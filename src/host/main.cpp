@@ -18,6 +18,7 @@
 #include <renderer/shader/material_instance.hpp>
 #include <renderer/shader/pipeline_cache.hpp>
 #include <renderer/shader/shader_compiler.hpp>
+#include <renderer/shader/shader_hot_reload.hpp>
 #include <renderer/shader/shader_program.hpp>
 
 #if defined(_WIN32)
@@ -63,6 +64,10 @@ struct WindowState {
     bool panDragging = false;
     double lastMouseX = 0.0;
     double lastMouseY = 0.0;
+
+    int pendingShaderMode = -1; // 0=Original PBR, 1=PBR Override, 2=StylizedToon, 3=DebugNormalUv
+    bool manualHotReloadRequested = false;
+    bool toggleAutoPollRequested = false;
 };
 
 void FramebufferSizeCallback(GLFWwindow* window, int width, int height) {
@@ -76,10 +81,27 @@ void FramebufferSizeCallback(GLFWwindow* window, int width, int height) {
 
 void KeyCallback(GLFWwindow* window, int key, int /*scancode*/, int action, int /*mods*/) {
     auto* state = static_cast<WindowState*>(glfwGetWindowUserPointer(window));
-    if (key == GLFW_KEY_ESCAPE && action == GLFW_PRESS) {
+    if (action != GLFW_PRESS) {
+        return;
+    }
+    if (key == GLFW_KEY_ESCAPE) {
         glfwSetWindowShouldClose(window, GLFW_TRUE);
-    } else if (key == GLFW_KEY_R && action == GLFW_PRESS && state != nullptr) {
-        state->camera.Reset();
+    } else if (state != nullptr) {
+        if (key == GLFW_KEY_R) {
+            state->camera.Reset();
+        } else if (key == GLFW_KEY_0) {
+            state->pendingShaderMode = 0;
+        } else if (key == GLFW_KEY_1) {
+            state->pendingShaderMode = 1;
+        } else if (key == GLFW_KEY_2) {
+            state->pendingShaderMode = 2;
+        } else if (key == GLFW_KEY_3) {
+            state->pendingShaderMode = 3;
+        } else if (key == GLFW_KEY_F5) {
+            state->manualHotReloadRequested = true;
+        } else if (key == GLFW_KEY_F6) {
+            state->toggleAutoPollRequested = true;
+        }
     }
 }
 
@@ -137,6 +159,12 @@ renderer::rhi::NativeWindowHandle ExtractNativeWindowHandle(GLFWwindow* window) 
 }
 
 std::filesystem::path ResolveShaderRoot(const char* argv0) {
+#if defined(RENDERER_SHADER_SOURCE_DIR)
+    const std::filesystem::path sourceDir(RENDERER_SHADER_SOURCE_DIR);
+    if (std::filesystem::exists(sourceDir / "forward" / "PbrMetallicRoughness.slang")) {
+        return sourceDir;
+    }
+#endif
     std::error_code ec;
     if (argv0 != nullptr && argv0[0] != '\0') {
         const auto exeDir = std::filesystem::weakly_canonical(argv0, ec).parent_path();
@@ -144,12 +172,6 @@ std::filesystem::path ResolveShaderRoot(const char* argv0) {
             return exeDir / "shaders";
         }
     }
-#if defined(RENDERER_SHADER_SOURCE_DIR)
-    const std::filesystem::path sourceDir(RENDERER_SHADER_SOURCE_DIR);
-    if (std::filesystem::exists(sourceDir / "forward" / "PbrMetallicRoughness.slang")) {
-        return sourceDir;
-    }
-#endif
     return std::filesystem::path("shaders");
 }
 
@@ -276,7 +298,14 @@ int main(int argc, char** argv) {
     windowState.height = (fbHeight > 0) ? static_cast<uint32_t>(fbHeight) : 0u;
 
     const std::filesystem::path shaderRoot = ResolveShaderRoot(argc > 0 ? argv[0] : nullptr);
-    const std::filesystem::path cacheDir = shaderRoot.parent_path() / "shader_cache";
+    std::filesystem::path cacheDir = shaderRoot.parent_path() / "shader_cache";
+    if (argc > 0 && argv[0] != nullptr && argv[0][0] != '\0') {
+        std::error_code ec;
+        const auto exeDir = std::filesystem::weakly_canonical(argv[0], ec).parent_path();
+        if (!ec && !exeDir.empty()) {
+            cacheDir = exeDir / "shader_cache";
+        }
+    }
 
     int exitCode = 0;
     {
@@ -333,7 +362,7 @@ int main(int argc, char** argv) {
                         "FrameLinearUpload_" + std::to_string(slot)));
                 }
 
-                // Compile PbrMetallicRoughness & ToneMapAces Slang shaders.
+                // Compile forward & post-process Slang shaders.
                 renderer::ShaderCompiler shaderCompiler(renderer::ShaderCompilerConfig{
                     .searchPaths = {shaderRoot / "common", shaderRoot},
                     .cacheDirectory = cacheDir,
@@ -341,28 +370,49 @@ int main(int argc, char** argv) {
                     .diagnostics = &diagnostics,
                 });
 
-                const renderer::ShaderCompileResult pbrCompiled = shaderCompiler.Compile(
-                    renderer::ShaderCompileRequest{
-                        .name = "PbrMetallicRoughness",
-                        .sourcePath = shaderRoot / "forward" / "PbrMetallicRoughness.slang",
-                        .stages = {
-                            {renderer::rhi::ShaderStage::Vertex, "vsMain"},
-                            {renderer::rhi::ShaderStage::Fragment, "fsMain"},
-                        },
-                    });
-                const renderer::ShaderCompileResult toneCompiled = shaderCompiler.Compile(
-                    renderer::ShaderCompileRequest{
-                        .name = "ToneMapAces",
-                        .sourcePath = shaderRoot / "postprocess" / "ToneMapAces.slang",
-                        .stages = {
-                            {renderer::rhi::ShaderStage::Vertex, "vsMain"},
-                            {renderer::rhi::ShaderStage::Fragment, "fsMain"},
-                        },
-                    });
+                const renderer::ShaderCompileRequest pbrRequest{
+                    .name = "PbrMetallicRoughness",
+                    .sourcePath = shaderRoot / "forward" / "PbrMetallicRoughness.slang",
+                    .stages = {
+                        {renderer::rhi::ShaderStage::Vertex, "vsMain"},
+                        {renderer::rhi::ShaderStage::Fragment, "fsMain"},
+                    },
+                };
+                const renderer::ShaderCompileRequest toonRequest{
+                    .name = "StylizedToon",
+                    .sourcePath = shaderRoot / "forward" / "StylizedToon.slang",
+                    .stages = {
+                        {renderer::rhi::ShaderStage::Vertex, "vsMain"},
+                        {renderer::rhi::ShaderStage::Fragment, "fsMain"},
+                    },
+                };
+                const renderer::ShaderCompileRequest debugRequest{
+                    .name = "DebugNormalUv",
+                    .sourcePath = shaderRoot / "forward" / "DebugNormalUv.slang",
+                    .stages = {
+                        {renderer::rhi::ShaderStage::Vertex, "vsMain"},
+                        {renderer::rhi::ShaderStage::Fragment, "fsMain"},
+                    },
+                };
+                const renderer::ShaderCompileRequest toneRequest{
+                    .name = "ToneMapAces",
+                    .sourcePath = shaderRoot / "postprocess" / "ToneMapAces.slang",
+                    .stages = {
+                        {renderer::rhi::ShaderStage::Vertex, "vsMain"},
+                        {renderer::rhi::ShaderStage::Fragment, "fsMain"},
+                    },
+                };
+
+                const renderer::ShaderCompileResult pbrCompiled = shaderCompiler.Compile(pbrRequest);
+                const renderer::ShaderCompileResult toonCompiled = shaderCompiler.Compile(toonRequest);
+                const renderer::ShaderCompileResult debugCompiled = shaderCompiler.Compile(debugRequest);
+                const renderer::ShaderCompileResult toneCompiled = shaderCompiler.Compile(toneRequest);
 
                 auto pbrProgram = renderer::ShaderProgram::Create(*device, pbrCompiled, &diagnostics);
+                auto toonProgram = renderer::ShaderProgram::Create(*device, toonCompiled, &diagnostics);
+                auto debugProgram = renderer::ShaderProgram::Create(*device, debugCompiled, &diagnostics);
                 auto toneProgram = renderer::ShaderProgram::Create(*device, toneCompiled, &diagnostics);
-                if (!pbrProgram || !toneProgram) {
+                if (!pbrProgram || !toonProgram || !debugProgram || !toneProgram) {
                     diagnostics.Emit(
                         renderer::rhi::DiagnosticSubsystem::Shader,
                         renderer::rhi::DiagnosticSeverity::Error,
@@ -371,6 +421,17 @@ int main(int argc, char** argv) {
                 } else {
                     renderer::ImmutableSamplerPool samplerPool(*device);
                     renderer::PipelineCache pipelineCache(*device, &shaderCompiler, &diagnostics);
+                    renderer::ShaderHotReloader hotReloader(renderer::ShaderHotReloaderConfig{
+                        .device = device.get(),
+                        .compiler = &shaderCompiler,
+                        .pipelineCache = &pipelineCache,
+                        .deletionQueue = &deletionQueue,
+                        .timeline = &timeline,
+                        .diagnostics = &diagnostics,
+                        .autoPollEnabled = true,
+                        .autoPollIntervalSeconds = 0.5,
+                    });
+
                     // One RenderGraph per frame-in-flight slot so transient HDR/Depth images
                     // never overlap across concurrently executing GPU frames.
                     std::vector<std::unique_ptr<renderer::RenderGraph>> renderGraphs;
@@ -388,6 +449,16 @@ int main(int argc, char** argv) {
                         .samplerPool = &samplerPool,
                         .diagnostics = &diagnostics,
                     });
+
+                    hotReloader.RegisterProgram(pbrRequest, pbrProgram);
+                    hotReloader.RegisterProgram(toonRequest, toonProgram);
+                    hotReloader.RegisterProgram(debugRequest, debugProgram);
+                    hotReloader.RegisterProgram(
+                        toneRequest,
+                        toneProgram,
+                        [&forwardPath](std::shared_ptr<renderer::ShaderProgram> newTone) {
+                            forwardPath.SetToneMapProgram(std::move(newTone));
+                        });
 
                     // Upload textures and meshes via UploadManager.
                     std::vector<renderer::rhi::TextureHandle> uploadedTextures;
@@ -445,6 +516,29 @@ int main(int argc, char** argv) {
                         doubleSidedState);
                     pbrDoubleSidedMat->SetShaderProgram(renderer::PassTag::MainForward, pbrProgram);
 
+                    auto toonMat = std::make_shared<renderer::Material>(
+                        "StylizedToon",
+                        renderer::RenderBucket::Opaque,
+                        renderer::RenderState::OpaqueDefault());
+                    toonMat->SetShaderProgram(renderer::PassTag::MainForward, toonProgram);
+
+                    auto debugMat = std::make_shared<renderer::Material>(
+                        "DebugNormalUv",
+                        renderer::RenderBucket::Opaque,
+                        renderer::RenderState::OpaqueDefault());
+                    debugMat->SetShaderProgram(renderer::PassTag::MainForward, debugProgram);
+
+                    hotReloader.TrackMaterial(pbrOpaqueMat, renderer::PassTag::MainForward);
+                    hotReloader.TrackMaterial(pbrDoubleSidedMat, renderer::PassTag::MainForward);
+                    hotReloader.TrackMaterial(toonMat, renderer::PassTag::MainForward);
+                    hotReloader.TrackMaterial(debugMat, renderer::PassTag::MainForward);
+
+                    // Release local strong refs so hot-reloaded old programs retire cleanly into DeferredDeletionQueue.
+                    pbrProgram.reset();
+                    toonProgram.reset();
+                    debugProgram.reset();
+                    toneProgram.reset();
+
                     auto getTextureOrFallback = [&](uint32_t idx, uint32_t fallbackIdx) -> renderer::rhi::TextureHandle {
                         if (idx < uploadedTextures.size() && uploadedTextures[idx].IsValid()) {
                             return uploadedTextures[idx];
@@ -487,8 +581,60 @@ int main(int argc, char** argv) {
                                 modelAsset.defaultMetallicRoughnessTextureIndex),
                             renderer::SamplerPreset::LinearRepeat);
                         (void)inst->SetSampler("materialSampler", renderer::SamplerPreset::LinearRepeat);
+                        hotReloader.TrackMaterialInstance(inst.get());
                         materialInstances.push_back(std::move(inst));
                     }
+
+                    // Whole-object override MaterialInstances for keys 1 / 2 / 3.
+                    auto pbrOverrideInst = std::make_unique<renderer::MaterialInstance>(
+                        *device,
+                        pbrOpaqueMat,
+                        renderer::frame::kDefaultFramesInFlight,
+                        &diagnostics,
+                        &samplerPool);
+                    (void)pbrOverrideInst->SetVec4("baseColorFactor", glm::vec4(0.82f, 0.78f, 0.72f, 1.0f));
+                    (void)pbrOverrideInst->SetFloat("metallicFactor", 0.35f);
+                    (void)pbrOverrideInst->SetFloat("roughnessFactor", 0.32f);
+                    (void)pbrOverrideInst->SetFloat("normalScale", 1.0f);
+                    (void)pbrOverrideInst->SetTexture(
+                        "baseColorTex",
+                        getTextureOrFallback(modelAsset.defaultBaseColorTextureIndex, 0u),
+                        renderer::SamplerPreset::LinearRepeat);
+                    (void)pbrOverrideInst->SetTexture(
+                        "normalTex",
+                        getTextureOrFallback(modelAsset.defaultNormalTextureIndex, 0u),
+                        renderer::SamplerPreset::LinearRepeat);
+                    (void)pbrOverrideInst->SetTexture(
+                        "metallicRoughnessTex",
+                        getTextureOrFallback(modelAsset.defaultMetallicRoughnessTextureIndex, 0u),
+                        renderer::SamplerPreset::LinearRepeat);
+                    (void)pbrOverrideInst->SetSampler("materialSampler", renderer::SamplerPreset::LinearRepeat);
+                    hotReloader.TrackMaterialInstance(pbrOverrideInst.get());
+
+                    auto toonOverrideInst = std::make_unique<renderer::MaterialInstance>(
+                        *device,
+                        toonMat,
+                        renderer::frame::kDefaultFramesInFlight,
+                        &diagnostics,
+                        &samplerPool);
+                    (void)toonOverrideInst->SetVec4("baseColor", glm::vec4(0.88f, 0.36f, 0.28f, 1.0f));
+                    (void)toonOverrideInst->SetVec4("rimColor", glm::vec4(1.0f, 0.92f, 0.76f, 0.85f));
+                    (void)toonOverrideInst->SetVec4("shadowTint", glm::vec4(0.16f, 0.19f, 0.32f, 1.0f));
+                    (void)toonOverrideInst->SetFloat("rimPower", 3.0f);
+                    (void)toonOverrideInst->SetFloat("bandCount", 4.0f);
+                    (void)toonOverrideInst->SetFloat("specularSize", 0.08f);
+                    hotReloader.TrackMaterialInstance(toonOverrideInst.get());
+
+                    auto debugOverrideInst = std::make_unique<renderer::MaterialInstance>(
+                        *device,
+                        debugMat,
+                        renderer::frame::kDefaultFramesInFlight,
+                        &diagnostics,
+                        &samplerPool);
+                    (void)debugOverrideInst->SetUint("mode", 0u);
+                    (void)debugOverrideInst->SetFloat("uvCheckerScale", 8.0f);
+                    (void)debugOverrideInst->SetFloat("normalStrength", 1.0f);
+                    hotReloader.TrackMaterialInstance(debugOverrideInst.get());
 
                     std::vector<renderer::MaterialInstance*> materialSlotPtrs;
                     materialSlotPtrs.reserve(materialInstances.size());
@@ -514,9 +660,51 @@ int main(int argc, char** argv) {
 
                     windowState.camera.FrameAabb(scene.ComputeWorldBounds());
 
+                    int activeShaderMode = 0;
+                    auto applyShaderMode = [&](int mode) {
+                        if (mode < 0 || mode > 3 || mode == activeShaderMode) {
+                            return;
+                        }
+                        activeShaderMode = mode;
+                        const char* modeLabel = "Original PBR";
+                        switch (mode) {
+                        case 0:
+                            scene.SetGlobalOverrideMaterial(nullptr);
+                            modeLabel = "Original PBR";
+                            break;
+                        case 1:
+                            scene.SetGlobalOverrideMaterial(pbrOverrideInst.get());
+                            modeLabel = "PbrMetallicRoughness Override";
+                            break;
+                        case 2:
+                            scene.SetGlobalOverrideMaterial(toonOverrideInst.get());
+                            modeLabel = "StylizedToon";
+                            break;
+                        case 3:
+                            scene.SetGlobalOverrideMaterial(debugOverrideInst.get());
+                            modeLabel = "DebugNormalUv";
+                            break;
+                        default:
+                            break;
+                        }
+                        const std::string title =
+                            "Renderer MVP - " + modelLabel + " [" + std::to_string(mode) + ": " + modeLabel + "]";
+                        glfwSetWindowTitle(window, title.c_str());
+                        diagnostics.Emit(
+                            renderer::rhi::DiagnosticSubsystem::Host,
+                            renderer::rhi::DiagnosticSeverity::Info,
+                            std::string("Switched shader mode -> ") + modeLabel);
+                    };
+
+                    auto lastFrameTime = std::chrono::steady_clock::now();
                     uint64_t renderedFrames = 0u;
                     while (!glfwWindowShouldClose(window)) {
                         glfwPollEvents();
+
+                        const auto now = std::chrono::steady_clock::now();
+                        const double deltaSeconds =
+                            std::chrono::duration<double>(now - lastFrameTime).count();
+                        lastFrameTime = now;
 
                         if (cli.smokeFrames > 0u && renderedFrames >= cli.smokeFrames) {
                             break;
@@ -531,6 +719,23 @@ int main(int argc, char** argv) {
                             renderer::rhi::TextureHandle dummyTex{};
                             (void)swapchain->AcquireNextImage(0u, dummyIdx, dummyTex);
                             (void)swapchain->Resize(windowState.width, windowState.height);
+                        }
+
+                        // Exercise live 0/1/2/3 shader switching & frame-boundary hot-reload during smoke runs.
+                        if (cli.smokeFrames >= 20u) {
+                            if (renderedFrames == 10u) {
+                                windowState.pendingShaderMode = 1;
+                            } else if (renderedFrames == 14u) {
+                                windowState.pendingShaderMode = 2;
+                            } else if (renderedFrames == 18u) {
+                                windowState.manualHotReloadRequested = true;
+                            } else if (renderedFrames == 22u) {
+                                windowState.pendingShaderMode = 3;
+                            } else if (renderedFrames == 26u) {
+                                windowState.manualHotReloadRequested = true;
+                            } else if (renderedFrames == 30u) {
+                                windowState.pendingShaderMode = 0;
+                            }
                         }
 
                         // Handle minimized (0x0) window by skipping submission without stalling.
@@ -558,6 +763,33 @@ int main(int argc, char** argv) {
 
                         renderer::frame::FrameContext& frame = frameRing.BeginFrame();
                         linearUploads[frame.slotIndex]->Reset();
+
+                        // Frame-boundary shader switching and hot-reload (never mid-command-buffer).
+                        if (windowState.pendingShaderMode >= 0) {
+                            applyShaderMode(windowState.pendingShaderMode);
+                            windowState.pendingShaderMode = -1;
+                        }
+                        if (windowState.toggleAutoPollRequested) {
+                            windowState.toggleAutoPollRequested = false;
+                            hotReloader.SetAutoPollEnabled(!hotReloader.IsAutoPollEnabled());
+                            diagnostics.Emit(
+                                renderer::rhi::DiagnosticSubsystem::Host,
+                                renderer::rhi::DiagnosticSeverity::Info,
+                                std::string("Shader auto-poll hot-reload ") +
+                                    (hotReloader.IsAutoPollEnabled() ? "ENABLED" : "DISABLED"));
+                        }
+                        if (windowState.manualHotReloadRequested) {
+                            windowState.manualHotReloadRequested = false;
+                            const auto report = hotReloader.ReloadAll();
+                            diagnostics.Emit(
+                                renderer::rhi::DiagnosticSubsystem::Host,
+                                renderer::rhi::DiagnosticSeverity::Info,
+                                "Manual hot-reload (F5): reloaded=" + std::to_string(report.reloadedPrograms) +
+                                    ", failed=" + std::to_string(report.failedPrograms) +
+                                    ", updatedInstances=" + std::to_string(report.updatedInstances));
+                        } else {
+                            (void)hotReloader.PollAndReloadIfDue(deltaSeconds);
+                        }
 
                         uint32_t imageIndex = 0u;
                         renderer::rhi::TextureHandle swapchainTexture{};
@@ -622,6 +854,13 @@ int main(int argc, char** argv) {
                     // Drain GPU before releasing scene/graph/material resources.
                     device->WaitIdle();
                     releaseAllTransientPools();
+                    scene.SetGlobalOverrideMaterial(nullptr);
+                    hotReloader.Clear();
+                    pipelineCache.Clear();
+                    forwardPath.SetToneMapProgram(nullptr);
+                    pbrOverrideInst.reset();
+                    toonOverrideInst.reset();
+                    debugOverrideInst.reset();
                     materialInstances.clear();
                     uploadedMeshes.clear();
                     for (const auto handle : uploadedTextures) {

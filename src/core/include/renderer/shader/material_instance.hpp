@@ -41,6 +41,12 @@ private:
     std::array<rhi::SamplerHandle, static_cast<size_t>(SamplerPreset::Count)> samplers_{};
 };
 
+struct MaterialRebuildStats {
+    uint32_t preservedUniformParams = 0u;
+    uint32_t preservedResourceParams = 0u;
+    uint32_t droppedIncompatibleParams = 0u;
+};
+
 class MaterialInstance {
 public:
     MaterialInstance(
@@ -84,11 +90,21 @@ public:
     [[nodiscard]] rhi::BufferHandle GetUniformBuffer(uint32_t frameSlot) const noexcept;
     [[nodiscard]] std::span<const uint8_t> GetShadowBuffer() const noexcept { return shadowBuffer_; }
     [[nodiscard]] const std::shared_ptr<Material>& GetMaterial() const noexcept { return material_; }
+    [[nodiscard]] const std::shared_ptr<ShaderProgram>& GetPrimaryProgram() const noexcept { return primaryProgram_; }
+    [[nodiscard]] PassTag GetPrimaryPass() const noexcept { return primaryPass_; }
     [[nodiscard]] uint32_t GetFramesInFlight() const noexcept { return framesInFlight_; }
 
+    // Rebuilds per-frame UBOs and Set 2 descriptors for a hot-reloaded ShaderProgram,
+    // preserving type-compatible parameters by name and retiring old GPU resources safely.
+    MaterialRebuildStats RebuildForProgram(std::shared_ptr<ShaderProgram> newProgram);
+
     void SetBufferRetireCallback(std::function<void(rhi::BufferHandle)> callback);
+    void SetDescriptorPoolRetireCallback(
+        std::function<void(std::unique_ptr<rhi::RhiDescriptorPool>)> callback);
 
 private:
+    void InitializeResourcesForProgram();
+    void RetireActiveResources();
     struct FrameSlotState {
         rhi::BufferHandle uniformBuffer{};
         rhi::DescriptorSetHandle descriptorSet{};
@@ -122,6 +138,7 @@ private:
     std::unordered_map<uint32_t, rhi::SamplerHandle> boundSamplers_;
 
     std::function<void(rhi::BufferHandle)> retireBufferCallback_;
+    std::function<void(std::unique_ptr<rhi::RhiDescriptorPool>)> retireDescriptorPoolCallback_;
 };
 
 } // namespace renderer

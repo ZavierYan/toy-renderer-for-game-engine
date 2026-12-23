@@ -302,6 +302,7 @@ add_library(renderer_core STATIC
     src/core/shader/shader_reflection.cpp
     src/core/shader/shader_compiler.cpp
     src/core/shader/shader_program.cpp
+    src/core/shader/shader_hot_reload.cpp
     src/core/shader/material.cpp
     src/core/shader/material_instance.cpp
     src/core/shader/pipeline_cache.cpp
@@ -399,6 +400,7 @@ add_executable(renderer_tests
     tests/test_upload_manager.cpp
     tests/test_render_graph.cpp
     tests/test_shader_material.cpp
+    tests/test_hot_reload.cpp
     tests/test_scene_and_render_path.cpp
 )
 
