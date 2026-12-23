@@ -408,6 +408,12 @@ bool VulkanSwapchain::AcquireNextImage(uint32_t frameSlot, uint32_t& outImageInd
         outTexture = {};
         return false;
     }
+    if (res == VK_ERROR_DEVICE_LOST) {
+        device_.ReportDeviceLost("vkAcquireNextImageKHR");
+        outImageIndex = 0u;
+        outTexture = {};
+        return false;
+    }
     if (res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR) {
         device_.EmitDiagnostic(
             DiagnosticSubsystem::Rhi,
@@ -443,6 +449,10 @@ bool VulkanSwapchain::Present(uint32_t imageIndex) {
 
     const VkResult res = vkQueuePresentKHR(device_.GetQueue(QueueType::Graphics), &presentInfo);
     if (res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_SUBOPTIMAL_KHR) {
+        return false;
+    }
+    if (res == VK_ERROR_DEVICE_LOST) {
+        device_.ReportDeviceLost("vkQueuePresentKHR");
         return false;
     }
     if (res != VK_SUCCESS) {

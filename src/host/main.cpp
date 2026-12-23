@@ -9,6 +9,9 @@
 #include <renderer/frame/upload_manager.hpp>
 #include <renderer/graph/render_graph.hpp>
 #include <renderer/path/forward_render_path.hpp>
+#include <renderer/profiling/frame_stats.hpp>
+#include <renderer/profiling/gpu_profiler.hpp>
+#include <renderer/profiling/profiler_hooks.hpp>
 #include <renderer/renderer.hpp>
 #include <renderer/rhi/vulkan_backend.hpp>
 #include <renderer/scene/mesh.hpp>
@@ -22,17 +25,25 @@
 #include <renderer/shader/shader_program.hpp>
 
 #if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #define GLFW_EXPOSE_NATIVE_WIN32
 #endif
 #include <GLFW/glfw3.h>
 #include <GLFW/glfw3native.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -68,6 +79,8 @@ struct WindowState {
     int pendingShaderMode = -1; // 0=Original PBR, 1=PBR Override, 2=StylizedToon, 3=DebugNormalUv
     bool manualHotReloadRequested = false;
     bool toggleAutoPollRequested = false;
+    bool printProfileSnapshotRequested = false;
+    bool dumpRenderGraphRequested = false;
 };
 
 void FramebufferSizeCallback(GLFWwindow* window, int width, int height) {
@@ -101,6 +114,10 @@ void KeyCallback(GLFWwindow* window, int key, int /*scancode*/, int action, int 
             state->manualHotReloadRequested = true;
         } else if (key == GLFW_KEY_F6) {
             state->toggleAutoPollRequested = true;
+        } else if (key == GLFW_KEY_P) {
+            state->printProfileSnapshotRequested = true;
+        } else if (key == GLFW_KEY_G) {
+            state->dumpRenderGraphRequested = true;
         }
     }
 }
@@ -188,6 +205,8 @@ CliOptions ParseCli(int argc, char** argv) {
         constexpr std::string_view kModelPrefix = "--model=";
         if (arg.starts_with(kSmokePrefix)) {
             opts.smokeFrames = std::strtoull(std::string(arg.substr(kSmokePrefix.size())).c_str(), nullptr, 10);
+        } else if (arg == "--smoke-acceptance") {
+            opts.smokeFrames = 50u;
         } else if (arg.starts_with(kModelPrefix)) {
             opts.modelPath = std::filesystem::path(arg.substr(kModelPrefix.size()));
         } else if (arg == "--model" && i + 1 < argc) {
@@ -660,45 +679,106 @@ int main(int argc, char** argv) {
 
                     windowState.camera.FrameAabb(scene.ComputeWorldBounds());
 
+                    renderer::GpuProfiler gpuProfiler(
+                        *device,
+                        renderer::GpuProfilerConfig{
+                            .framesInFlight = renderer::frame::kDefaultFramesInFlight,
+                            .maxTimestampsPerFrame = 256u,
+                            .enabled = buildInfo.profilingEnabled,
+                            .diagnostics = &diagnostics,
+                        });
+                    renderer::FrameStats frameStats;
+                    renderer::FrameProfileSnapshot lastSnapshot{};
+
                     int activeShaderMode = 0;
+                    const char* activeShaderLabel = "Original PBR";
+                    auto updateWindowTitle = [&](const renderer::FrameProfileSnapshot& snap) {
+                        std::ostringstream oss;
+                        oss << std::fixed;
+                        oss << "Renderer MVP - " << modelLabel
+                            << " | " << std::setprecision(1) << snap.fps << " FPS"
+                            << " | CPU " << std::setprecision(2) << snap.cpuFrameTimeMs << "ms"
+                            << " | Fwd " << std::setprecision(3) << snap.FindGpuPassMs("MainForwardPass") << "ms"
+                            << " | Post " << std::setprecision(3) << snap.FindGpuPassMs("PostProcessPass") << "ms"
+                            << " | [" << activeShaderMode << ": " << activeShaderLabel << "]";
+                        glfwSetWindowTitle(window, oss.str().c_str());
+                    };
+
                     auto applyShaderMode = [&](int mode) {
                         if (mode < 0 || mode > 3 || mode == activeShaderMode) {
                             return;
                         }
                         activeShaderMode = mode;
-                        const char* modeLabel = "Original PBR";
                         switch (mode) {
                         case 0:
                             scene.SetGlobalOverrideMaterial(nullptr);
-                            modeLabel = "Original PBR";
+                            activeShaderLabel = "Original PBR";
                             break;
                         case 1:
                             scene.SetGlobalOverrideMaterial(pbrOverrideInst.get());
-                            modeLabel = "PbrMetallicRoughness Override";
+                            activeShaderLabel = "PbrMetallicRoughness Override";
                             break;
                         case 2:
                             scene.SetGlobalOverrideMaterial(toonOverrideInst.get());
-                            modeLabel = "StylizedToon";
+                            activeShaderLabel = "StylizedToon";
                             break;
                         case 3:
                             scene.SetGlobalOverrideMaterial(debugOverrideInst.get());
-                            modeLabel = "DebugNormalUv";
+                            activeShaderLabel = "DebugNormalUv";
                             break;
                         default:
                             break;
                         }
-                        const std::string title =
-                            "Renderer MVP - " + modelLabel + " [" + std::to_string(mode) + ": " + modeLabel + "]";
-                        glfwSetWindowTitle(window, title.c_str());
+                        updateWindowTitle(lastSnapshot);
                         diagnostics.Emit(
                             renderer::rhi::DiagnosticSubsystem::Host,
                             renderer::rhi::DiagnosticSeverity::Info,
-                            std::string("Switched shader mode -> ") + modeLabel);
+                            std::string("Switched shader mode -> ") + activeShaderLabel);
                     };
 
+                    // Optional temporary shader copy used exclusively during --smoke-frames>=40
+                    // to verify invalid-syntax F5 hot-reload fallback & recovery without mutating repo files.
+                    std::filesystem::path smokeTempShaderPath;
+                    std::string smokeTempValidSource;
+                    bool smokeInvalidReloadVerified = false;
+                    bool smokeRecoveryReloadVerified = false;
+                    double maxObservedMainForwardGpuMs = 0.0;
+                    double maxObservedPostProcessGpuMs = 0.0;
+
+                    if (cli.smokeFrames >= 40u) {
+                        std::error_code ec;
+                        std::filesystem::create_directories(cacheDir, ec);
+                        smokeTempShaderPath = cacheDir / "SmokeHotReloadProbe.slang";
+                        std::ifstream srcIn(shaderRoot / "forward" / "DebugNormalUv.slang");
+                        if (srcIn.good()) {
+                            std::ostringstream ss;
+                            ss << srcIn.rdbuf();
+                            smokeTempValidSource = ss.str();
+                            std::ofstream dstOut(smokeTempShaderPath, std::ios::trunc);
+                            dstOut << smokeTempValidSource;
+                            dstOut.close();
+
+                            const renderer::ShaderCompileRequest probeReq{
+                                .name = "SmokeHotReloadProbe",
+                                .sourcePath = smokeTempShaderPath,
+                                .stages = {
+                                    {renderer::rhi::ShaderStage::Vertex, "vsMain"},
+                                    {renderer::rhi::ShaderStage::Fragment, "fsMain"},
+                                },
+                            };
+                            const auto probeCompiled = shaderCompiler.Compile(probeReq);
+                            auto probeProgram = renderer::ShaderProgram::Create(*device, probeCompiled, &diagnostics);
+                            if (probeProgram) {
+                                hotReloader.RegisterProgram(probeReq, probeProgram);
+                            }
+                        }
+                    }
+
                     auto lastFrameTime = std::chrono::steady_clock::now();
+                    auto lastTitleUpdateTime = lastFrameTime;
                     uint64_t renderedFrames = 0u;
                     while (!glfwWindowShouldClose(window)) {
+                        RENDERER_PROFILE_FRAME();
                         glfwPollEvents();
 
                         const auto now = std::chrono::steady_clock::now();
@@ -721,7 +801,8 @@ int main(int argc, char** argv) {
                             (void)swapchain->Resize(windowState.width, windowState.height);
                         }
 
-                        // Exercise live 0/1/2/3 shader switching & frame-boundary hot-reload during smoke runs.
+                        // Exercise live 0/1/2/3 shader switching, valid+invalid F5 hot-reload,
+                        // P/G diagnostics, and continuous resize during smoke runs.
                         if (cli.smokeFrames >= 20u) {
                             if (renderedFrames == 10u) {
                                 windowState.pendingShaderMode = 1;
@@ -731,10 +812,47 @@ int main(int argc, char** argv) {
                                 windowState.manualHotReloadRequested = true;
                             } else if (renderedFrames == 22u) {
                                 windowState.pendingShaderMode = 3;
+                            } else if (renderedFrames == 26u && !smokeTempShaderPath.empty()) {
+                                // Inject syntax error into temp probe shader, verify safe fallback (no crash).
+                                {
+                                    std::ofstream badOut(smokeTempShaderPath, std::ios::trunc);
+                                    badOut << "this is intentionally invalid slang syntax @@@ ;;;";
+                                }
+                                const auto badReport = hotReloader.ReloadAll();
+                                smokeInvalidReloadVerified = (badReport.failedPrograms >= 1u);
+                                diagnostics.Emit(
+                                    renderer::rhi::DiagnosticSubsystem::Host,
+                                    renderer::rhi::DiagnosticSeverity::Info,
+                                    "Smoke invalid hot-reload check: reloaded=" +
+                                        std::to_string(badReport.reloadedPrograms) +
+                                        ", failed=" + std::to_string(badReport.failedPrograms));
+                                // Restore valid source and verify recovery on next reload.
+                                {
+                                    std::ofstream goodOut(smokeTempShaderPath, std::ios::trunc);
+                                    goodOut << smokeTempValidSource;
+                                }
+                                const auto recReport = hotReloader.ReloadAll();
+                                smokeRecoveryReloadVerified = (recReport.failedPrograms == 0u);
+                                diagnostics.Emit(
+                                    renderer::rhi::DiagnosticSubsystem::Host,
+                                    renderer::rhi::DiagnosticSeverity::Info,
+                                    "Smoke recovery hot-reload check: reloaded=" +
+                                        std::to_string(recReport.reloadedPrograms) +
+                                        ", failed=" + std::to_string(recReport.failedPrograms));
                             } else if (renderedFrames == 26u) {
                                 windowState.manualHotReloadRequested = true;
                             } else if (renderedFrames == 30u) {
                                 windowState.pendingShaderMode = 0;
+                            } else if (renderedFrames == 34u) {
+                                windowState.printProfileSnapshotRequested = true;
+                                windowState.dumpRenderGraphRequested = true;
+                            } else if (renderedFrames == 38u) {
+                                device->WaitIdle();
+                                releaseAllTransientPools();
+                                (void)swapchain->Resize(1024u, 600u);
+                                device->WaitIdle();
+                                releaseAllTransientPools();
+                                (void)swapchain->Resize(windowState.width, windowState.height);
                             }
                         }
 
@@ -794,6 +912,10 @@ int main(int argc, char** argv) {
                         uint32_t imageIndex = 0u;
                         renderer::rhi::TextureHandle swapchainTexture{};
                         if (!swapchain->AcquireNextImage(frame.slotIndex, imageIndex, swapchainTexture)) {
+                            if (device->IsDeviceLost()) {
+                                exitCode = 1;
+                                break;
+                            }
                             windowState.framebufferResized = true;
                             device->SignalTimeline(timeline.GetSemaphore(), frame.frameTimelineValue);
                             continue;
@@ -830,8 +952,44 @@ int main(int argc, char** argv) {
 
                         renderer::rhi::RhiCommandList* cmd = frame.GetThreadContext(0u).AllocateCommandList();
                         cmd->Begin();
-                        activeGraph.Execute(*cmd);
+                        gpuProfiler.BeginFrame(
+                            frame.slotIndex,
+                            frame.frameTimelineValue,
+                            timeline.GetCompletedValue(),
+                            *cmd);
+                        activeGraph.Execute(*cmd, &gpuProfiler);
                         cmd->End();
+
+                        frameStats.BeginFrame(renderedFrames + 1u, deltaSeconds * 1000.0);
+                        frameStats.AddCommandListStats(cmd->GetStats());
+                        frameStats.SetRenderGraphStats(activeGraph.GetCompileStats());
+                        frameStats.SetGpuTimings(gpuProfiler.GetLastResults(), gpuProfiler.GetLastTotalGpuMs());
+                        lastSnapshot = frameStats.BuildSnapshot();
+
+                        maxObservedMainForwardGpuMs = std::max(
+                            maxObservedMainForwardGpuMs,
+                            lastSnapshot.FindGpuPassMs("MainForwardPass"));
+                        maxObservedPostProcessGpuMs = std::max(
+                            maxObservedPostProcessGpuMs,
+                            lastSnapshot.FindGpuPassMs("PostProcessPass"));
+
+                        if (windowState.printProfileSnapshotRequested) {
+                            windowState.printProfileSnapshotRequested = false;
+                            std::cout << "\n" << lastSnapshot.FormatSummary() << std::flush;
+                        }
+                        if (windowState.dumpRenderGraphRequested) {
+                            windowState.dumpRenderGraphRequested = false;
+                            std::cout << "\n" << activeGraph.DumpText() << std::flush;
+                        }
+
+                        if (std::chrono::duration<double>(now - lastTitleUpdateTime).count() >= 0.25) {
+                            updateWindowTitle(lastSnapshot);
+                            lastTitleUpdateTime = now;
+                        }
+
+                        device->SetDeviceLostContext(
+                            frame.frameTimelineValue,
+                            activeGraph.FormatActivePassList());
 
                         renderer::rhi::SubmitInfo submit{};
                         submit.queue = renderer::rhi::QueueType::Graphics;
@@ -844,15 +1002,56 @@ int main(int argc, char** argv) {
                         };
                         device->Submit(submit);
 
+                        if (device->IsDeviceLost()) {
+                            exitCode = 1;
+                            break;
+                        }
+
                         if (!swapchain->Present(imageIndex)) {
+                            if (device->IsDeviceLost()) {
+                                exitCode = 1;
+                                break;
+                            }
                             windowState.framebufferResized = true;
                         }
 
                         ++renderedFrames;
                     }
 
+                    if (!smokeTempShaderPath.empty()) {
+                        std::error_code ec;
+                        std::filesystem::remove(smokeTempShaderPath, ec);
+                    }
+
+                    if (cli.smokeFrames >= 40u) {
+                        if (gpuProfiler.IsActive() &&
+                            (maxObservedMainForwardGpuMs <= 0.0 || maxObservedPostProcessGpuMs <= 0.0)) {
+                            diagnostics.Emit(
+                                renderer::rhi::DiagnosticSubsystem::Profiler,
+                                renderer::rhi::DiagnosticSeverity::Error,
+                                "Smoke acceptance failed: expected non-zero GPU timings for MainForwardPass (" +
+                                    std::to_string(maxObservedMainForwardGpuMs) + " ms) and PostProcessPass (" +
+                                    std::to_string(maxObservedPostProcessGpuMs) + " ms)");
+                            exitCode = 1;
+                        }
+                        if (!smokeInvalidReloadVerified || !smokeRecoveryReloadVerified) {
+                            diagnostics.Emit(
+                                renderer::rhi::DiagnosticSubsystem::Shader,
+                                renderer::rhi::DiagnosticSeverity::Error,
+                                "Smoke acceptance failed: invalid/recovery hot-reload verification did not pass");
+                            exitCode = 1;
+                        }
+                        diagnostics.Emit(
+                            renderer::rhi::DiagnosticSubsystem::Profiler,
+                            renderer::rhi::DiagnosticSeverity::Info,
+                            "Smoke acceptance GPU peak timings: MainForwardPass=" +
+                                std::to_string(maxObservedMainForwardGpuMs) +
+                                " ms, PostProcessPass=" + std::to_string(maxObservedPostProcessGpuMs) + " ms");
+                    }
+
                     // Drain GPU before releasing scene/graph/material resources.
                     device->WaitIdle();
+                    gpuProfiler.Shutdown();
                     releaseAllTransientPools();
                     scene.SetGlobalOverrideMaterial(nullptr);
                     hotReloader.Clear();

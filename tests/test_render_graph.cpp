@@ -125,6 +125,7 @@ public:
     void InsertDebugMarker(std::string_view name, const float color[4] = nullptr) override {
         inner_.InsertDebugMarker(name, color);
     }
+    [[nodiscard]] const CommandListStats& GetStats() const noexcept override { return inner_.GetStats(); }
 
     std::vector<Event> events;
 

@@ -69,6 +69,8 @@ public:
     virtual void BeginDebugLabel(std::string_view name, const float color[4] = nullptr) = 0;
     virtual void EndDebugLabel() = 0;
     virtual void InsertDebugMarker(std::string_view name, const float color[4] = nullptr) = 0;
+
+    [[nodiscard]] virtual const CommandListStats& GetStats() const noexcept = 0;
 };
 
 class RhiCommandPool {
@@ -166,6 +168,8 @@ public:
 
     [[nodiscard]] virtual DeviceCapabilities GetCapabilities() const noexcept = 0;
     [[nodiscard]] virtual uint32_t GetLiveResourceCount() const noexcept = 0;
+    [[nodiscard]] virtual bool IsDeviceLost() const noexcept { return false; }
+    virtual void SetDeviceLostContext(uint64_t /*lastTimelineValue*/, std::string_view /*activePasses*/) {}
 };
 
 } // namespace renderer::rhi

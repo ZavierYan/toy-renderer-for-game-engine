@@ -14,6 +14,7 @@ VulkanCommandList::VulkanCommandList(VulkanRhiDevice& device, VkCommandBuffer cm
 
 void VulkanCommandList::Begin() {
     currentBindPoint_ = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    stats_.Reset();
     VkCommandBufferBeginInfo beginInfo{};
     beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -78,6 +79,7 @@ void VulkanCommandList::BeginRendering(const RenderingScopeDesc& desc) {
     renderingInfo.pDepthAttachment = hasValidDepth ? &depthAttachment : nullptr;
 
     vkCmdBeginRendering(cmdBuf_, &renderingInfo);
+    ++stats_.renderPassScopes;
 }
 
 void VulkanCommandList::EndRendering() {
@@ -109,6 +111,7 @@ void VulkanCommandList::BindPipeline(PipelineHandle pipeline) {
     }
     currentBindPoint_ = entry.bindPoint;
     vkCmdBindPipeline(cmdBuf_, entry.bindPoint, entry.pipeline);
+    ++stats_.pipelineBinds;
 }
 
 void VulkanCommandList::BindDescriptorSet(
@@ -130,6 +133,7 @@ void VulkanCommandList::BindDescriptorSet(
         &vkSet,
         static_cast<uint32_t>(dynamicOffsets.size()),
         dynamicOffsets.empty() ? nullptr : dynamicOffsets.data());
+    ++stats_.descriptorSetBinds;
 }
 
 void VulkanCommandList::BindVertexBuffer(uint32_t slot, BufferHandle buffer, uint64_t offset) {
@@ -169,6 +173,9 @@ void VulkanCommandList::Draw(
     uint32_t firstVertex,
     uint32_t firstInstance) {
     vkCmdDraw(cmdBuf_, vertexCount, instanceCount, firstVertex, firstInstance);
+    ++stats_.drawCalls;
+    stats_.verticesSubmitted += static_cast<uint64_t>(vertexCount) * instanceCount;
+    stats_.trianglesSubmitted += (static_cast<uint64_t>(vertexCount) / 3u) * instanceCount;
 }
 
 void VulkanCommandList::DrawIndexed(
@@ -178,6 +185,9 @@ void VulkanCommandList::DrawIndexed(
     int32_t vertexOffset,
     uint32_t firstInstance) {
     vkCmdDrawIndexed(cmdBuf_, indexCount, instanceCount, firstIndex, vertexOffset, firstInstance);
+    ++stats_.drawCalls;
+    stats_.verticesSubmitted += static_cast<uint64_t>(indexCount) * instanceCount;
+    stats_.trianglesSubmitted += (static_cast<uint64_t>(indexCount) / 3u) * instanceCount;
 }
 
 void VulkanCommandList::DrawIndexedIndirect(
@@ -190,6 +200,7 @@ void VulkanCommandList::DrawIndexedIndirect(
         return;
     }
     vkCmdDrawIndexedIndirect(cmdBuf_, entry.buffer, static_cast<VkDeviceSize>(offset), drawCount, stride);
+    stats_.drawCalls += drawCount;
 }
 
 void VulkanCommandList::DrawIndexedIndirectCount(
@@ -212,10 +223,12 @@ void VulkanCommandList::DrawIndexedIndirectCount(
         static_cast<VkDeviceSize>(countOffset),
         maxDrawCount,
         stride);
+    ++stats_.drawCalls;
 }
 
 void VulkanCommandList::Dispatch(uint32_t groupCountX, uint32_t groupCountY, uint32_t groupCountZ) {
     vkCmdDispatch(cmdBuf_, groupCountX, groupCountY, groupCountZ);
+    ++stats_.dispatchCalls;
 }
 
 void VulkanCommandList::DispatchIndirect(BufferHandle argBuffer, uint64_t offset) {
@@ -224,6 +237,7 @@ void VulkanCommandList::DispatchIndirect(BufferHandle argBuffer, uint64_t offset
         return;
     }
     vkCmdDispatchIndirect(cmdBuf_, entry.buffer, static_cast<VkDeviceSize>(offset));
+    ++stats_.dispatchCalls;
 }
 
 void VulkanCommandList::CopyBuffer(BufferHandle src, BufferHandle dst, const BufferCopyRegion& region) {
@@ -352,6 +366,7 @@ void VulkanCommandList::PipelineBarrier(const BarrierBatch& barriers) {
     depInfo.imageMemoryBarrierCount = static_cast<uint32_t>(vkImageBarriers.size());
     depInfo.pImageMemoryBarriers = vkImageBarriers.empty() ? nullptr : vkImageBarriers.data();
     vkCmdPipelineBarrier2(cmdBuf_, &depInfo);
+    stats_.barriers += static_cast<uint32_t>(vkBufferBarriers.size() + vkImageBarriers.size());
 }
 
 void VulkanCommandList::ResetQueryPool(QueryPoolHandle queryPool, uint32_t firstQuery, uint32_t queryCount) {

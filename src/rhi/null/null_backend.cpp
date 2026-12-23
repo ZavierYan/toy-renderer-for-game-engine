@@ -21,11 +21,13 @@ class NullCommandList final : public RhiCommandList {
 public:
     void Begin() override {
         commands_.clear();
+        stats_.Reset();
     }
 
     void End() override {}
 
     void BeginRendering(const RenderingScopeDesc& desc) override {
+        ++stats_.renderPassScopes;
         NullRecordedCommand cmd{};
         cmd.type = NullCommandType::BeginRendering;
         cmd.colorAttachmentCount = desc.colorAttachments.size();
@@ -52,6 +54,7 @@ public:
     }
 
     void BindPipeline(PipelineHandle pipeline) override {
+        ++stats_.pipelineBinds;
         NullRecordedCommand cmd{};
         cmd.type = NullCommandType::BindPipeline;
         cmd.pipeline = pipeline;
@@ -63,6 +66,7 @@ public:
         uint32_t setIndex,
         DescriptorSetHandle set,
         std::span<const uint32_t>) override {
+        ++stats_.descriptorSetBinds;
         NullRecordedCommand cmd{};
         cmd.type = NullCommandType::BindDescriptorSet;
         cmd.pipelineLayout = layout;
@@ -94,6 +98,9 @@ public:
     }
 
     void Draw(uint32_t vertexCount, uint32_t instanceCount, uint32_t, uint32_t) override {
+        ++stats_.drawCalls;
+        stats_.verticesSubmitted += static_cast<uint64_t>(vertexCount) * instanceCount;
+        stats_.trianglesSubmitted += (static_cast<uint64_t>(vertexCount) / 3u) * instanceCount;
         NullRecordedCommand cmd{};
         cmd.type = NullCommandType::Draw;
         cmd.vertexCount = vertexCount;
@@ -102,6 +109,9 @@ public:
     }
 
     void DrawIndexed(uint32_t indexCount, uint32_t instanceCount, uint32_t, int32_t, uint32_t) override {
+        ++stats_.drawCalls;
+        stats_.verticesSubmitted += static_cast<uint64_t>(indexCount) * instanceCount;
+        stats_.trianglesSubmitted += (static_cast<uint64_t>(indexCount) / 3u) * instanceCount;
         NullRecordedCommand cmd{};
         cmd.type = NullCommandType::DrawIndexed;
         cmd.indexCount = indexCount;
@@ -110,6 +120,7 @@ public:
     }
 
     void DrawIndexedIndirect(BufferHandle argBuffer, uint64_t offset, uint32_t drawCount, uint32_t stride) override {
+        stats_.drawCalls += drawCount;
         NullRecordedCommand cmd{};
         cmd.type = NullCommandType::DrawIndexedIndirect;
         cmd.buffer = argBuffer;
@@ -126,6 +137,7 @@ public:
         uint64_t countOffset,
         uint32_t maxDrawCount,
         uint32_t stride) override {
+        ++stats_.drawCalls;
         NullRecordedCommand cmd{};
         cmd.type = NullCommandType::DrawIndexedIndirectCount;
         cmd.buffer = argBuffer;
@@ -138,6 +150,7 @@ public:
     }
 
     void Dispatch(uint32_t groupCountX, uint32_t groupCountY, uint32_t groupCountZ) override {
+        ++stats_.dispatchCalls;
         NullRecordedCommand cmd{};
         cmd.type = NullCommandType::Dispatch;
         cmd.groupCountX = groupCountX;
@@ -147,6 +160,7 @@ public:
     }
 
     void DispatchIndirect(BufferHandle argBuffer, uint64_t offset) override {
+        ++stats_.dispatchCalls;
         NullRecordedCommand cmd{};
         cmd.type = NullCommandType::DispatchIndirect;
         cmd.buffer = argBuffer;
@@ -179,6 +193,7 @@ public:
     }
 
     void PipelineBarrier(const BarrierBatch& barriers) override {
+        stats_.barriers += static_cast<uint32_t>(barriers.bufferBarriers.size() + barriers.textureBarriers.size());
         NullRecordedCommand cmd{};
         cmd.type = NullCommandType::PipelineBarrier;
         cmd.bufferBarrierCount = barriers.bufferBarriers.size();
@@ -223,13 +238,17 @@ public:
         commands_.push_back(std::move(cmd));
     }
 
+    [[nodiscard]] const CommandListStats& GetStats() const noexcept override { return stats_; }
+
     [[nodiscard]] const std::vector<NullRecordedCommand>& GetCommands() const noexcept { return commands_; }
     void ResetCommands() noexcept {
         commands_.clear();
+        stats_.Reset();
     }
 
 private:
     std::vector<NullRecordedCommand> commands_;
+    CommandListStats stats_{};
 };
 
 class NullCommandPool final : public RhiCommandPool {
@@ -739,7 +758,7 @@ void NullRhiDevice::WaitIdle() {
 }
 
 DeviceCapabilities NullRhiDevice::GetCapabilities() const noexcept {
-    return DeviceCapabilities{};
+    return capabilities_;
 }
 
 uint32_t NullRhiDevice::GetLiveResourceCount() const noexcept {

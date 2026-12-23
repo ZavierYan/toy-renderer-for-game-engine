@@ -73,10 +73,13 @@ public:
     void EndDebugLabel() override;
     void InsertDebugMarker(std::string_view name, const float color[4] = nullptr) override;
 
+    [[nodiscard]] const CommandListStats& GetStats() const noexcept override { return stats_; }
+
 private:
     VulkanRhiDevice& device_;
     VkCommandBuffer cmdBuf_ = VK_NULL_HANDLE;
     VkPipelineBindPoint currentBindPoint_ = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    CommandListStats stats_{};
 };
 
 class VulkanCommandPool final : public RhiCommandPool {

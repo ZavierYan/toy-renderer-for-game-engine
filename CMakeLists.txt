@@ -299,6 +299,8 @@ add_library(renderer_core STATIC
     src/core/graph/frame_arena.cpp
     src/core/graph/pass_builder.cpp
     src/core/graph/render_graph.cpp
+    src/core/profiling/gpu_profiler.cpp
+    src/core/profiling/frame_stats.cpp
     src/core/shader/shader_reflection.cpp
     src/core/shader/shader_compiler.cpp
     src/core/shader/shader_program.cpp
@@ -402,6 +404,7 @@ add_executable(renderer_tests
     tests/test_shader_material.cpp
     tests/test_hot_reload.cpp
     tests/test_scene_and_render_path.cpp
+    tests/test_profiling.cpp
 )
 
 target_compile_definitions(renderer_tests
