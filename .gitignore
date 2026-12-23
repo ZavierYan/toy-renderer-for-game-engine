@@ -1,0 +1,17 @@
+# Build outputs
+/build/
+/out/
+CMakeUserPresets.json
+
+# IDE / Editor
+/.vs/
+/.vscode/
+/.idea/
+*.user
+*.suo
+*.sln
+*.vcxproj*
+
+# OS
+.DS_Store
+Thumbs.db
