@@ -3,8 +3,6 @@
 #include <renderer/rhi/diagnostics.hpp>
 #include <renderer/rhi/rhi.hpp>
 
-#include <glm/glm.hpp>
-
 #include <memory>
 #include <string_view>
 

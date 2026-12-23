@@ -21,12 +21,9 @@ class NullCommandList final : public RhiCommandList {
 public:
     void Begin() override {
         commands_.clear();
-        recording_ = true;
     }
 
-    void End() override {
-        recording_ = false;
-    }
+    void End() override {}
 
     void BeginRendering(const RenderingScopeDesc& desc) override {
         NullRecordedCommand cmd{};
@@ -65,14 +62,14 @@ public:
         NullRecordedCommand cmd{};
         cmd.type = NullCommandType::BindVertexBuffer;
         cmd.slot = slot;
-        cmd.srcBuffer = buffer;
+        cmd.buffer = buffer;
         commands_.push_back(std::move(cmd));
     }
 
     void BindIndexBuffer(BufferHandle buffer, IndexType, uint64_t) override {
         NullRecordedCommand cmd{};
         cmd.type = NullCommandType::BindIndexBuffer;
-        cmd.srcBuffer = buffer;
+        cmd.buffer = buffer;
         commands_.push_back(std::move(cmd));
     }
 
@@ -165,12 +162,10 @@ public:
     [[nodiscard]] const std::vector<NullRecordedCommand>& GetCommands() const noexcept { return commands_; }
     void ResetCommands() noexcept {
         commands_.clear();
-        recording_ = false;
     }
 
 private:
     std::vector<NullRecordedCommand> commands_;
-    bool recording_ = false;
 };
 
 class NullCommandPool final : public RhiCommandPool {
@@ -309,6 +304,24 @@ void NullRhiDevice::EmitDiagnostic(
     }
 }
 
+template <typename HandleT, typename EntryT>
+void NullRhiDevice::DestroyResource(
+    HandlePool<HandleT, EntryT>& pool,
+    HandleT handle,
+    std::string_view handleTypeName) {
+    bool released = false;
+    {
+        std::lock_guard<std::mutex> lock(resourceMutex_);
+        released = pool.Release(handle);
+    }
+    if (!released) {
+        EmitDiagnostic(
+            DiagnosticSubsystem::Resource,
+            DiagnosticSeverity::Warn,
+            "Attempted to destroy invalid or stale " + std::string(handleTypeName));
+    }
+}
+
 BufferHandle NullRhiDevice::CreateBuffer(const BufferDesc& desc) {
     std::lock_guard<std::mutex> lock(resourceMutex_);
     return buffers_.Allocate(BufferEntry{
@@ -320,10 +333,7 @@ BufferHandle NullRhiDevice::CreateBuffer(const BufferDesc& desc) {
 }
 
 void NullRhiDevice::DestroyBuffer(BufferHandle handle) {
-    std::lock_guard<std::mutex> lock(resourceMutex_);
-    if (!buffers_.Release(handle)) {
-        EmitDiagnostic(DiagnosticSubsystem::Resource, DiagnosticSeverity::Warn, "Attempted to destroy invalid or stale BufferHandle");
-    }
+    DestroyResource(buffers_, handle, "BufferHandle");
 }
 
 TextureHandle NullRhiDevice::CreateTexture(const TextureDesc& desc) {
@@ -339,10 +349,7 @@ TextureHandle NullRhiDevice::CreateTexture(const TextureDesc& desc) {
 }
 
 void NullRhiDevice::DestroyTexture(TextureHandle handle) {
-    std::lock_guard<std::mutex> lock(resourceMutex_);
-    if (!textures_.Release(handle)) {
-        EmitDiagnostic(DiagnosticSubsystem::Resource, DiagnosticSeverity::Warn, "Attempted to destroy invalid or stale TextureHandle");
-    }
+    DestroyResource(textures_, handle, "TextureHandle");
 }
 
 SamplerHandle NullRhiDevice::CreateSampler(const SamplerDesc& desc) {
@@ -351,10 +358,7 @@ SamplerHandle NullRhiDevice::CreateSampler(const SamplerDesc& desc) {
 }
 
 void NullRhiDevice::DestroySampler(SamplerHandle handle) {
-    std::lock_guard<std::mutex> lock(resourceMutex_);
-    if (!samplers_.Release(handle)) {
-        EmitDiagnostic(DiagnosticSubsystem::Resource, DiagnosticSeverity::Warn, "Attempted to destroy invalid or stale SamplerHandle");
-    }
+    DestroyResource(samplers_, handle, "SamplerHandle");
 }
 
 ShaderModuleHandle NullRhiDevice::CreateShaderModule(const ShaderModuleDesc& desc) {
@@ -363,10 +367,7 @@ ShaderModuleHandle NullRhiDevice::CreateShaderModule(const ShaderModuleDesc& des
 }
 
 void NullRhiDevice::DestroyShaderModule(ShaderModuleHandle handle) {
-    std::lock_guard<std::mutex> lock(resourceMutex_);
-    if (!shaderModules_.Release(handle)) {
-        EmitDiagnostic(DiagnosticSubsystem::Resource, DiagnosticSeverity::Warn, "Attempted to destroy invalid or stale ShaderModuleHandle");
-    }
+    DestroyResource(shaderModules_, handle, "ShaderModuleHandle");
 }
 
 PipelineLayoutHandle NullRhiDevice::CreatePipelineLayout(const PipelineLayoutDesc& desc) {
@@ -375,10 +376,7 @@ PipelineLayoutHandle NullRhiDevice::CreatePipelineLayout(const PipelineLayoutDes
 }
 
 void NullRhiDevice::DestroyPipelineLayout(PipelineLayoutHandle handle) {
-    std::lock_guard<std::mutex> lock(resourceMutex_);
-    if (!pipelineLayouts_.Release(handle)) {
-        EmitDiagnostic(DiagnosticSubsystem::Resource, DiagnosticSeverity::Warn, "Attempted to destroy invalid or stale PipelineLayoutHandle");
-    }
+    DestroyResource(pipelineLayouts_, handle, "PipelineLayoutHandle");
 }
 
 PipelineHandle NullRhiDevice::CreatePipeline(const PipelineDesc& desc) {
@@ -387,10 +385,7 @@ PipelineHandle NullRhiDevice::CreatePipeline(const PipelineDesc& desc) {
 }
 
 void NullRhiDevice::DestroyPipeline(PipelineHandle handle) {
-    std::lock_guard<std::mutex> lock(resourceMutex_);
-    if (!pipelines_.Release(handle)) {
-        EmitDiagnostic(DiagnosticSubsystem::Resource, DiagnosticSeverity::Warn, "Attempted to destroy invalid or stale PipelineHandle");
-    }
+    DestroyResource(pipelines_, handle, "PipelineHandle");
 }
 
 QueryPoolHandle NullRhiDevice::CreateQueryPool(const QueryPoolDesc& desc) {
@@ -403,10 +398,7 @@ QueryPoolHandle NullRhiDevice::CreateQueryPool(const QueryPoolDesc& desc) {
 }
 
 void NullRhiDevice::DestroyQueryPool(QueryPoolHandle handle) {
-    std::lock_guard<std::mutex> lock(resourceMutex_);
-    if (!queryPools_.Release(handle)) {
-        EmitDiagnostic(DiagnosticSubsystem::Resource, DiagnosticSeverity::Warn, "Attempted to destroy invalid or stale QueryPoolHandle");
-    }
+    DestroyResource(queryPools_, handle, "QueryPoolHandle");
 }
 
 TimelineSemaphoreHandle NullRhiDevice::CreateTimelineSemaphore(uint64_t initialValue, std::string_view debugName) {
@@ -415,13 +407,7 @@ TimelineSemaphoreHandle NullRhiDevice::CreateTimelineSemaphore(uint64_t initialV
 }
 
 void NullRhiDevice::DestroyTimelineSemaphore(TimelineSemaphoreHandle handle) {
-    std::lock_guard<std::mutex> lock(resourceMutex_);
-    if (!timelines_.Release(handle)) {
-        EmitDiagnostic(
-            DiagnosticSubsystem::Resource,
-            DiagnosticSeverity::Warn,
-            "Attempted to destroy invalid or stale TimelineSemaphoreHandle");
-    }
+    DestroyResource(timelines_, handle, "TimelineSemaphoreHandle");
 }
 
 uint64_t NullRhiDevice::GetTimelineValue(TimelineSemaphoreHandle handle) const {
@@ -439,10 +425,23 @@ void NullRhiDevice::SignalTimeline(TimelineSemaphoreHandle handle, uint64_t valu
 }
 
 void NullRhiDevice::WaitTimeline(TimelineSemaphoreHandle handle, uint64_t value) {
-    std::lock_guard<std::mutex> lock(resourceMutex_);
-    TimelineEntry* entry = timelines_.Get(handle);
-    if (entry != nullptr && value > entry->value) {
-        entry->value = value;
+    bool unsignaled = false;
+    uint64_t currentValue = 0u;
+    {
+        std::lock_guard<std::mutex> lock(resourceMutex_);
+        const TimelineEntry* entry = timelines_.Get(handle);
+        if (entry == nullptr) {
+            return;
+        }
+        currentValue = entry->value;
+        unsignaled = value > currentValue;
+    }
+    if (unsignaled) {
+        EmitDiagnostic(
+            DiagnosticSubsystem::Rhi,
+            DiagnosticSeverity::Warn,
+            "NullRhiDevice::WaitTimeline waited on unsignaled value " + std::to_string(value) +
+                " (current=" + std::to_string(currentValue) + ")");
     }
 }
 

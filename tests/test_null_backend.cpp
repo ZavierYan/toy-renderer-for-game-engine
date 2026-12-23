@@ -173,6 +173,9 @@ TEST_CASE("NullRhiDevice records command lists, submissions, barriers, queries, 
     device.Submit(submit);
 
     CHECK(device.GetTimelineValue(timeline) == 1u);
+    // Waiting on an unsignaled value must not falsely advance the timeline counter.
+    device.WaitTimeline(timeline, 5u);
+    CHECK(device.GetTimelineValue(timeline) == 1u);
     REQUIRE(device.GetSubmissions().size() == 1u);
 
     const NullSubmissionRecord& rec = device.GetSubmissions()[0];
@@ -225,13 +228,13 @@ TEST_CASE("NullRhiSwapchain supports acquire, present, resize, and minimized 0x0
     CHECK(swapchain->GetImageCount() == 3u);
 
     uint32_t imageIndex = 99;
-    TextureHandle backbuffer{};
-    CHECK(swapchain->AcquireNextImage(imageIndex, backbuffer));
+    TextureHandle swapchainImage{};
+    CHECK(swapchain->AcquireNextImage(imageIndex, swapchainImage));
     CHECK(imageIndex == 0u);
-    CHECK(backbuffer.IsValid());
+    CHECK(swapchainImage.IsValid());
     CHECK(swapchain->Present(imageIndex));
 
-    CHECK(swapchain->AcquireNextImage(imageIndex, backbuffer));
+    CHECK(swapchain->AcquireNextImage(imageIndex, swapchainImage));
     CHECK(imageIndex == 1u);
     CHECK(swapchain->Present(imageIndex));
 
@@ -241,7 +244,7 @@ TEST_CASE("NullRhiSwapchain supports acquire, present, resize, and minimized 0x0
 
     // Minimized window (0x0) safely reports false on AcquireNextImage without crashing.
     CHECK(swapchain->Resize(0, 0));
-    CHECK_FALSE(swapchain->AcquireNextImage(imageIndex, backbuffer));
+    CHECK_FALSE(swapchain->AcquireNextImage(imageIndex, swapchainImage));
 
     swapchain.reset();
     CHECK(device.GetLiveResourceCount() == 0u);

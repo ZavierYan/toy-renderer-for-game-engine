@@ -72,9 +72,12 @@ if(NOT EXISTS "${RENDERER_VULKAN_SDK}")
     message(FATAL_ERROR "VULKAN_SDK environment variable is not set or points to a non-existent path.")
 endif()
 
-set(RENDERER_SLANG_INCLUDE_DIR "${RENDERER_VULKAN_SDK}/Include/slang")
-if(NOT EXISTS "${RENDERER_SLANG_INCLUDE_DIR}/slang.h")
-    message(FATAL_ERROR "Could not find bundled Slang header at ${RENDERER_SLANG_INCLUDE_DIR}/slang.h")
+if(EXISTS "${RENDERER_VULKAN_SDK}/Include/slang/slang.h")
+    set(RENDERER_SLANG_INCLUDE_DIR "${RENDERER_VULKAN_SDK}/Include/slang")
+elseif(EXISTS "${RENDERER_VULKAN_SDK}/include/slang/slang.h")
+    set(RENDERER_SLANG_INCLUDE_DIR "${RENDERER_VULKAN_SDK}/include/slang")
+else()
+    message(FATAL_ERROR "Could not find bundled Slang header under ${RENDERER_VULKAN_SDK}/Include/slang or include/slang")
 endif()
 
 add_library(VulkanSDK::Slang UNKNOWN IMPORTED)
@@ -89,9 +92,17 @@ if(WIN32)
     find_library(RENDERER_SLANG_LIB_DEBUG NAMES slangd slang PATHS "${RENDERER_VULKAN_SDK}/Lib" NO_DEFAULT_PATH REQUIRED)
 
     if(RENDERER_BUILD_TIER STREQUAL "Debug" AND CMAKE_BUILD_TYPE STREQUAL "Debug")
-        set_target_properties(VulkanSDK::Slang PROPERTIES
-            IMPORTED_LOCATION "${RENDERER_SLANG_LIB_DEBUG}"
-        )
+        set(_selected_slang_lib "${RENDERER_SLANG_LIB_DEBUG}")
+    else()
+        set(_selected_slang_lib "${RENDERER_SLANG_LIB_RELEASE}")
+    endif()
+
+    set_target_properties(VulkanSDK::Slang PROPERTIES
+        IMPORTED_LOCATION "${_selected_slang_lib}"
+    )
+
+    get_filename_component(_selected_slang_name "${_selected_slang_lib}" NAME_WE)
+    if(_selected_slang_name STREQUAL "slangd")
         set(_slang_dll_candidates
             "${RENDERER_VULKAN_SDK}/Bin/slangd.dll"
             "${RENDERER_VULKAN_SDK}/Bin/slang-compiler.dll"
@@ -100,9 +111,6 @@ if(WIN32)
             "${RENDERER_VULKAN_SDK}/Bin/slang-glslangd.dll"
         )
     else()
-        set_target_properties(VulkanSDK::Slang PROPERTIES
-            IMPORTED_LOCATION "${RENDERER_SLANG_LIB_RELEASE}"
-        )
         set(_slang_dll_candidates
             "${RENDERER_VULKAN_SDK}/Bin/slang.dll"
             "${RENDERER_VULKAN_SDK}/Bin/slang-compiler.dll"

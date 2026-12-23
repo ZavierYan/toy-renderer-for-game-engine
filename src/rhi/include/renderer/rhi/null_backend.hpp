@@ -37,6 +37,7 @@ struct NullRecordedCommand {
     NullCommandType type = NullCommandType::Draw;
     std::string label;
     PipelineHandle pipeline{};
+    BufferHandle buffer{};
     BufferHandle srcBuffer{};
     BufferHandle dstBuffer{};
     QueryPoolHandle queryPool{};
@@ -154,6 +155,9 @@ private:
         uint64_t value = 0;
         std::string debugName;
     };
+
+    template <typename HandleT, typename EntryT>
+    void DestroyResource(HandlePool<HandleT, EntryT>& pool, HandleT handle, std::string_view handleTypeName);
 
     void EmitDiagnostic(DiagnosticSubsystem subsystem, DiagnosticSeverity severity, std::string_view message) const;
     void RecordTimestampWrite(QueryPoolHandle queryPool, uint32_t queryIndex);

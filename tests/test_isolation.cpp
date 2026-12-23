@@ -6,6 +6,8 @@
 #include <renderer/rhi/diagnostics.hpp>
 #include <renderer/rhi/rhi.hpp>
 
+#include <glm/glm.hpp>
+
 #if defined(__has_include)
 #if __has_include(<vulkan/vulkan.h>)
 #error "renderer_tests/renderer_core must not see Vulkan headers"
