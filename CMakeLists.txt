@@ -258,6 +258,10 @@ endfunction()
 add_library(renderer_rhi STATIC
     src/rhi/diagnostics.cpp
     src/rhi/null/null_backend.cpp
+    src/rhi/vulkan/vk_vma_impl.cpp
+    src/rhi/vulkan/vk_command.cpp
+    src/rhi/vulkan/vk_swapchain.cpp
+    src/rhi/vulkan/vk_device.cpp
 )
 
 target_include_directories(renderer_rhi
@@ -286,6 +290,10 @@ renderer_apply_warnings(renderer_rhi)
 # -----------------------------------------------------------------------------
 add_library(renderer_core STATIC
     src/core/renderer.cpp
+    src/core/frame/thread_affinity.cpp
+    src/core/frame/frame_timeline.cpp
+    src/core/frame/deferred_deletion_queue.cpp
+    src/core/frame/frame_context.cpp
     src/core/graph/frame_arena.cpp
     src/core/graph/pass_builder.cpp
     src/core/graph/render_graph.cpp
@@ -337,6 +345,7 @@ add_executable(renderer_tests
     tests/test_diagnostics.cpp
     tests/test_null_backend.cpp
     tests/test_isolation.cpp
+    tests/test_frame_lifecycle.cpp
     tests/test_render_graph.cpp
 )
 
