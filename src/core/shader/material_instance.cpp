@@ -112,18 +112,25 @@ MaterialInstance::MaterialInstance(
         return;
     }
     primaryProgram_ = material_->GetShaderProgram(primaryPass_);
+    InitializeResourcesForProgram();
+}
+
+void MaterialInstance::InitializeResourcesForProgram() {
+    shadowBuffer_.clear();
+    frameSlots_.assign(framesInFlight_, FrameSlotState{});
+
     if (primaryProgram_ == nullptr || !primaryProgram_->IsValid()) {
         return;
     }
 
     const ShaderReflection& refl = primaryProgram_->GetReflection();
+    const std::string matName = (material_ != nullptr) ? std::string(material_->GetName()) : std::string("Material");
 
     // 1. Allocate CPU shadow buffer + per-frame-slot GPU UniformBuffers
     if (refl.hasMaterialUniformBuffer && refl.materialUniformBufferSize > 0u) {
         shadowBuffer_.assign(refl.materialUniformBufferSize, 0u);
         for (uint32_t slot = 0u; slot < framesInFlight_; ++slot) {
-            const std::string bufName =
-                std::string(material_->GetName()) + "_MatUBO_Slot" + std::to_string(slot);
+            const std::string bufName = matName + "_MatUBO_Slot" + std::to_string(slot);
             rhi::BufferDesc bufDesc{};
             bufDesc.size = refl.materialUniformBufferSize;
             bufDesc.usage = rhi::BufferUsageFlags::Uniform;
@@ -142,7 +149,7 @@ MaterialInstance::MaterialInstance(
         rhi::DescriptorPoolDesc poolDesc{};
         poolDesc.maxSets = framesInFlight_;
         poolDesc.allowUpdateAfterBind = matSetRefl->hasUpdateAfterBind;
-        poolDesc.debugName = material_->GetName();
+        poolDesc.debugName = matName;
 
         for (const auto& b : matSetRefl->bindings) {
             const uint32_t needed = (b.count > 0u ? b.count : 1u) * framesInFlight_;
@@ -169,7 +176,7 @@ MaterialInstance::MaterialInstance(
     }
 }
 
-MaterialInstance::~MaterialInstance() {
+void MaterialInstance::RetireActiveResources() {
     for (auto& slot : frameSlots_) {
         if (slot.uniformBuffer.IsValid()) {
             if (retireBufferCallback_) {
@@ -179,13 +186,109 @@ MaterialInstance::~MaterialInstance() {
             }
             slot.uniformBuffer = {};
         }
+        slot.descriptorSet = {};
+        slot.uniformDirty = false;
+        slot.descriptorDirty = false;
     }
-    descriptorPool_.reset();
+    if (descriptorPool_ != nullptr) {
+        if (retireDescriptorPoolCallback_) {
+            retireDescriptorPoolCallback_(std::move(descriptorPool_));
+        } else {
+            descriptorPool_.reset();
+        }
+    }
+}
+
+MaterialInstance::~MaterialInstance() {
+    RetireActiveResources();
     ownedSamplerPool_.reset();
 }
 
 void MaterialInstance::SetBufferRetireCallback(std::function<void(rhi::BufferHandle)> callback) {
     retireBufferCallback_ = std::move(callback);
+}
+
+void MaterialInstance::SetDescriptorPoolRetireCallback(
+    std::function<void(std::unique_ptr<rhi::RhiDescriptorPool>)> callback) {
+    retireDescriptorPoolCallback_ = std::move(callback);
+}
+
+MaterialRebuildStats MaterialInstance::RebuildForProgram(std::shared_ptr<ShaderProgram> newProgram) {
+    MaterialRebuildStats stats{};
+    if (newProgram == nullptr || !newProgram->IsValid()) {
+        EmitDiagnostic(
+            rhi::DiagnosticSeverity::Error,
+            "Cannot rebuild MaterialInstance for null or invalid ShaderProgram");
+        return stats;
+    }
+
+    const std::shared_ptr<ShaderProgram> oldProgram = primaryProgram_;
+    const std::vector<uint8_t> oldShadowBuffer = shadowBuffer_;
+    const std::unordered_map<uint32_t, rhi::TextureHandle> oldTextures = boundTextures_;
+    const std::unordered_map<uint32_t, rhi::SamplerHandle> oldSamplers = boundSamplers_;
+
+    RetireActiveResources();
+    boundTextures_.clear();
+    boundSamplers_.clear();
+
+    primaryProgram_ = std::move(newProgram);
+    InitializeResourcesForProgram();
+
+    if (oldProgram != nullptr && oldProgram->IsValid()) {
+        const ShaderReflection& oldRefl = oldProgram->GetReflection();
+        const ShaderReflection& newRefl = primaryProgram_->GetReflection();
+
+        for (const auto& oldParam : oldRefl.materialParams) {
+            const ReflectedMaterialParam* newParam = newRefl.FindMaterialParam(oldParam.name);
+            if (newParam == nullptr) {
+                continue;
+            }
+            if (newParam->type != oldParam.type) {
+                ++stats.droppedIncompatibleParams;
+                EmitDiagnostic(
+                    rhi::DiagnosticSeverity::Warn,
+                    "Dropped incompatible material parameter '" + oldParam.name + "' on hot-reload (" +
+                        std::string(ToString(oldParam.type)) + " -> " +
+                        std::string(ToString(newParam->type)) + ")");
+                continue;
+            }
+
+            if (oldParam.IsUniformData()) {
+                if (oldParam.byteSize == newParam->byteSize &&
+                    oldParam.byteOffset + oldParam.byteSize <= oldShadowBuffer.size() &&
+                    newParam->byteOffset + newParam->byteSize <= shadowBuffer_.size()) {
+                    std::memcpy(
+                        shadowBuffer_.data() + newParam->byteOffset,
+                        oldShadowBuffer.data() + oldParam.byteOffset,
+                        oldParam.byteSize);
+                    ++stats.preservedUniformParams;
+                }
+            } else if (oldParam.type == ShaderValueType::Texture2D) {
+                if (const auto texIt = oldTextures.find(oldParam.binding);
+                    texIt != oldTextures.end() && texIt->second.IsValid()) {
+                    boundTextures_[newParam->binding] = texIt->second;
+                    if (const auto sampIt = oldSamplers.find(oldParam.binding);
+                        sampIt != oldSamplers.end() && sampIt->second.IsValid()) {
+                        boundSamplers_[newParam->binding] = sampIt->second;
+                    }
+                    ++stats.preservedResourceParams;
+                }
+            } else if (oldParam.type == ShaderValueType::Sampler) {
+                if (const auto sampIt = oldSamplers.find(oldParam.binding);
+                    sampIt != oldSamplers.end() && sampIt->second.IsValid()) {
+                    boundSamplers_[newParam->binding] = sampIt->second;
+                    ++stats.preservedResourceParams;
+                }
+            }
+        }
+    }
+
+    for (auto& slot : frameSlots_) {
+        slot.uniformDirty = !shadowBuffer_.empty() && slot.uniformBuffer.IsValid();
+        slot.descriptorDirty = (descriptorPool_ != nullptr && slot.descriptorSet.IsValid());
+    }
+
+    return stats;
 }
 
 void MaterialInstance::EmitDiagnostic(rhi::DiagnosticSeverity severity, std::string_view message) const {
