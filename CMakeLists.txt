@@ -286,6 +286,8 @@ renderer_apply_warnings(renderer_rhi)
 # -----------------------------------------------------------------------------
 add_library(renderer_core STATIC
     src/core/renderer.cpp
+    src/core/frame/linear_upload_buffer.cpp
+    src/core/frame/upload_manager.cpp
 )
 
 target_include_directories(renderer_core
@@ -304,8 +306,32 @@ target_link_libraries(renderer_core
 renderer_apply_warnings(renderer_core)
 
 # -----------------------------------------------------------------------------
+# Target 3a: mvp_host_assets (STATIC)
+# - Externalized asset loaders & procedural geometry (fastgltf/stb_image strictly PRIVATE)
+# -----------------------------------------------------------------------------
+add_library(mvp_host_assets STATIC
+    src/host/asset/gltf_loader.cpp
+    src/host/asset/procedural_sphere.cpp
+)
+
+target_include_directories(mvp_host_assets
+    PUBLIC
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/host"
+)
+
+target_link_libraries(mvp_host_assets
+    PUBLIC
+        renderer_core
+    PRIVATE
+        fastgltf::fastgltf
+        stb_image
+)
+
+renderer_apply_warnings(mvp_host_assets)
+
+# -----------------------------------------------------------------------------
 # Target 3: mvp_host (EXE)
-# - PRIVATE: renderer_core, glfw, fastgltf, stb_image
+# - PRIVATE: renderer_core, mvp_host_assets, glfw, fastgltf, stb_image
 # -----------------------------------------------------------------------------
 add_executable(mvp_host
     src/host/main.cpp
@@ -314,6 +340,7 @@ add_executable(mvp_host
 target_link_libraries(mvp_host
     PRIVATE
         renderer_core
+        mvp_host_assets
         glfw
         fastgltf::fastgltf
         stb_image
@@ -334,6 +361,7 @@ add_executable(renderer_tests
     tests/test_diagnostics.cpp
     tests/test_null_backend.cpp
     tests/test_isolation.cpp
+    tests/test_upload_manager.cpp
 )
 
 target_link_libraries(renderer_tests
@@ -346,3 +374,24 @@ renderer_apply_warnings(renderer_tests)
 renderer_copy_slang_dlls(renderer_tests)
 
 add_test(NAME renderer_tests COMMAND renderer_tests)
+
+# -----------------------------------------------------------------------------
+# Target 5: asset_loader_tests (EXE)
+# - Tests externalized host asset loader & procedural geometry without leaking
+#   fastgltf/stb_image into renderer_core or renderer_tests
+# -----------------------------------------------------------------------------
+add_executable(asset_loader_tests
+    tests/test_main.cpp
+    tests/test_asset_loader.cpp
+)
+
+target_link_libraries(asset_loader_tests
+    PRIVATE
+        mvp_host_assets
+        doctest::doctest
+)
+
+renderer_apply_warnings(asset_loader_tests)
+renderer_copy_slang_dlls(asset_loader_tests)
+
+add_test(NAME asset_loader_tests COMMAND asset_loader_tests)
