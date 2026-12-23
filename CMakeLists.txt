@@ -305,6 +305,10 @@ add_library(renderer_core STATIC
     src/core/shader/material.cpp
     src/core/shader/material_instance.cpp
     src/core/shader/pipeline_cache.cpp
+    src/core/scene/mesh.cpp
+    src/core/scene/render_view.cpp
+    src/core/scene/render_scene.cpp
+    src/core/path/forward_render_path.cpp
 )
 
 target_include_directories(renderer_core
@@ -352,6 +356,19 @@ renderer_apply_warnings(mvp_host_assets)
 # -----------------------------------------------------------------------------
 add_executable(mvp_host
     src/host/main.cpp
+    src/host/orbit_camera.cpp
+)
+
+target_compile_definitions(mvp_host
+    PRIVATE
+        RENDERER_SHADER_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/shaders"
+)
+
+add_custom_command(TARGET mvp_host POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
+        "$<TARGET_FILE_DIR:mvp_host>/shaders"
+    COMMENT "Copying Slang shaders for mvp_host"
 )
 
 target_link_libraries(mvp_host
@@ -382,6 +399,12 @@ add_executable(renderer_tests
     tests/test_upload_manager.cpp
     tests/test_render_graph.cpp
     tests/test_shader_material.cpp
+    tests/test_scene_and_render_path.cpp
+)
+
+target_compile_definitions(renderer_tests
+    PRIVATE
+        RENDERER_SHADER_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/shaders"
 )
 
 target_link_libraries(renderer_tests
