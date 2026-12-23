@@ -286,6 +286,12 @@ renderer_apply_warnings(renderer_rhi)
 # -----------------------------------------------------------------------------
 add_library(renderer_core STATIC
     src/core/renderer.cpp
+    src/core/shader/shader_reflection.cpp
+    src/core/shader/shader_compiler.cpp
+    src/core/shader/shader_program.cpp
+    src/core/shader/material.cpp
+    src/core/shader/material_instance.cpp
+    src/core/shader/pipeline_cache.cpp
 )
 
 target_include_directories(renderer_core
@@ -334,6 +340,7 @@ add_executable(renderer_tests
     tests/test_diagnostics.cpp
     tests/test_null_backend.cpp
     tests/test_isolation.cpp
+    tests/test_shader_material.cpp
 )
 
 target_link_libraries(renderer_tests
