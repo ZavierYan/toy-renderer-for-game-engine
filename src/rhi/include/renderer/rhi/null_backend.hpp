@@ -153,6 +153,7 @@ public:
     [[nodiscard]] const std::vector<NullSubmissionRecord>& GetSubmissions() const noexcept { return submissions_; }
     void ClearSubmissions() noexcept { submissions_.clear(); }
     [[nodiscard]] uint64_t GetWaitIdleCount() const noexcept { return waitIdleCount_; }
+    void SetCapabilitiesForTesting(const DeviceCapabilities& caps) noexcept { capabilities_ = caps; }
 
     // Internal helpers for NullDescriptorPool
     [[nodiscard]] bool IsDescriptorSetLayoutAlive(DescriptorSetLayoutHandle handle) const noexcept;
@@ -213,6 +214,7 @@ private:
     HandlePool<TimelineSemaphoreHandle, TimelineEntry> timelines_;
 
     std::vector<NullSubmissionRecord> submissions_;
+    DeviceCapabilities capabilities_{};
     uint64_t timestampCounter_ = 1000u;
     uint64_t waitIdleCount_ = 0u;
 };

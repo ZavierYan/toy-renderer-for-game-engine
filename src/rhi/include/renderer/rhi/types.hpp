@@ -550,6 +550,32 @@ struct SwapchainSyncToken {
     [[nodiscard]] constexpr bool IsValid() const noexcept { return swapchain != nullptr; }
 };
 
+struct CommandListStats {
+    uint32_t drawCalls = 0u;
+    uint32_t dispatchCalls = 0u;
+    uint32_t pipelineBinds = 0u;
+    uint32_t descriptorSetBinds = 0u;
+    uint32_t barriers = 0u;
+    uint32_t renderPassScopes = 0u;
+    uint64_t verticesSubmitted = 0u;
+    uint64_t trianglesSubmitted = 0u;
+
+    void Reset() noexcept {
+        *this = {};
+    }
+
+    void Accumulate(const CommandListStats& other) noexcept {
+        drawCalls += other.drawCalls;
+        dispatchCalls += other.dispatchCalls;
+        pipelineBinds += other.pipelineBinds;
+        descriptorSetBinds += other.descriptorSetBinds;
+        barriers += other.barriers;
+        renderPassScopes += other.renderPassScopes;
+        verticesSubmitted += other.verticesSubmitted;
+        trianglesSubmitted += other.trianglesSubmitted;
+    }
+};
+
 struct SubmitInfo {
     QueueType queue = QueueType::Graphics;
     std::vector<RhiCommandList*> commandLists;

@@ -144,6 +144,8 @@ public:
 
     [[nodiscard]] DeviceCapabilities GetCapabilities() const noexcept override { return capabilities_; }
     [[nodiscard]] uint32_t GetLiveResourceCount() const noexcept override;
+    [[nodiscard]] bool IsDeviceLost() const noexcept override { return deviceLost_; }
+    void SetDeviceLostContext(uint64_t lastTimelineValue, std::string_view activePasses) override;
 
     // Internal Vulkan accessors for Swapchain, CommandList, and DescriptorPool.
     [[nodiscard]] VkInstance GetInstance() const noexcept { return instance_; }
@@ -154,6 +156,7 @@ public:
     [[nodiscard]] bool IsDebugUtilsEnabled() const noexcept { return debugUtilsEnabled_; }
 
     void EmitDiagnostic(DiagnosticSubsystem subsystem, DiagnosticSeverity severity, std::string_view message) const;
+    void ReportDeviceLost(std::string_view operation);
 
     // External swapchain image registration (not owned by VMA).
     [[nodiscard]] TextureHandle RegisterExternalTexture(
@@ -202,6 +205,9 @@ private:
     bool validationEnabled_ = false;
     bool swapchainExtensionEnabled_ = false;
     bool samplerAnisotropyEnabled_ = false;
+    bool deviceLost_ = false;
+    uint64_t lastSubmittedTimelineValue_ = 0u;
+    std::string activePassContext_;
 
     VkInstance instance_ = VK_NULL_HANDLE;
     VkDebugUtilsMessengerEXT debugMessenger_ = VK_NULL_HANDLE;

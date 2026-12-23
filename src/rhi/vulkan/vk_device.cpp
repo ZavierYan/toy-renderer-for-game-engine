@@ -14,7 +14,7 @@ namespace renderer::rhi::vk {
 
 namespace {
 
-bool HasLayer(const std::vector<VkLayerProperties>& layers, const char* name) {
+[[maybe_unused]] bool HasLayer(const std::vector<VkLayerProperties>& layers, const char* name) {
     for (const auto& layer : layers) {
         if (std::strcmp(layer.layerName, name) == 0) {
             return true;
@@ -60,11 +60,13 @@ VulkanRhiDevice::~VulkanRhiDevice() {
         device_ = VK_NULL_HANDLE;
     }
 
+#if defined(RENDERER_ENABLE_DEBUG_UTILS) && RENDERER_ENABLE_DEBUG_UTILS
     if (debugMessenger_ != VK_NULL_HANDLE && instance_ != VK_NULL_HANDLE &&
         vkDestroyDebugUtilsMessengerEXT != nullptr) {
         vkDestroyDebugUtilsMessengerEXT(instance_, debugMessenger_, nullptr);
         debugMessenger_ = VK_NULL_HANDLE;
     }
+#endif
 
     if (instance_ != VK_NULL_HANDLE) {
         vkDestroyInstance(instance_, nullptr);
@@ -81,6 +83,23 @@ void VulkanRhiDevice::EmitDiagnostic(
     } else {
         DefaultStderrDiagnosticCallback(DiagnosticMessage{subsystem, severity, message});
     }
+}
+
+void VulkanRhiDevice::SetDeviceLostContext(uint64_t lastTimelineValue, std::string_view activePasses) {
+    lastSubmittedTimelineValue_ = lastTimelineValue;
+    activePassContext_ = std::string(activePasses);
+}
+
+void VulkanRhiDevice::ReportDeviceLost(std::string_view operation) {
+    deviceLost_ = true;
+    std::string msg = "VK_ERROR_DEVICE_LOST during ";
+    msg += operation;
+    msg += " (lastFrameTimeline=";
+    msg += std::to_string(lastSubmittedTimelineValue_);
+    msg += ", activePasses=[";
+    msg += activePassContext_.empty() ? "none" : activePassContext_;
+    msg += "])";
+    EmitDiagnostic(DiagnosticSubsystem::Rhi, DiagnosticSeverity::Fatal, msg);
 }
 
 VKAPI_ATTR VkBool32 VKAPI_CALL VulkanRhiDevice::DebugUtilsCallback(
@@ -170,6 +189,7 @@ bool VulkanRhiDevice::CreateInstance(const DeviceDesc& desc) {
     }
 
     std::vector<const char*> enabledLayers;
+#if !defined(RENDERER_BUILD_RELEASE) || !RENDERER_BUILD_RELEASE
     if (desc.validationMode != ValidationMode::Disabled) {
         constexpr const char* kValidationLayer = "VK_LAYER_KHRONOS_validation";
         if (HasLayer(availableLayers, kValidationLayer)) {
@@ -188,6 +208,10 @@ bool VulkanRhiDevice::CreateInstance(const DeviceDesc& desc) {
                 "VK_LAYER_KHRONOS_validation not found; continuing without validation (EnabledBestEffort)");
         }
     }
+#else
+    (void)availableLayers;
+    (void)desc;
+#endif
 
     std::vector<const char*> enabledExtensions;
     if (HasExtension(availableExtensions, VK_KHR_SURFACE_EXTENSION_NAME)) {
@@ -199,11 +223,13 @@ bool VulkanRhiDevice::CreateInstance(const DeviceDesc& desc) {
     }
 #endif
 
+#if defined(RENDERER_ENABLE_DEBUG_UTILS) && RENDERER_ENABLE_DEBUG_UTILS
     if ((desc.enableDebugUtils || validationEnabled_) &&
         HasExtension(availableExtensions, VK_EXT_DEBUG_UTILS_EXTENSION_NAME)) {
         enabledExtensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
         debugUtilsEnabled_ = true;
     }
+#endif
 
     VkApplicationInfo appInfo{};
     appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
@@ -213,6 +239,23 @@ bool VulkanRhiDevice::CreateInstance(const DeviceDesc& desc) {
     appInfo.engineVersion = VK_MAKE_API_VERSION(0, 0, 1, 0);
     appInfo.apiVersion = VK_API_VERSION_1_3;
 
+    void* pNextChain = nullptr;
+#if !defined(RENDERER_BUILD_RELEASE) || !RENDERER_BUILD_RELEASE
+    // Enable Synchronization Validation alongside Core Validation (ADR-0007).
+    const VkValidationFeatureEnableEXT validationEnables[] = {
+        VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT,
+    };
+    VkValidationFeaturesEXT validationFeatures{};
+    validationFeatures.sType = VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT;
+    validationFeatures.enabledValidationFeatureCount = 1u;
+    validationFeatures.pEnabledValidationFeatures = validationEnables;
+    if (validationEnabled_) {
+        validationFeatures.pNext = pNextChain;
+        pNextChain = &validationFeatures;
+    }
+#endif
+
+#if defined(RENDERER_ENABLE_DEBUG_UTILS) && RENDERER_ENABLE_DEBUG_UTILS
     VkDebugUtilsMessengerCreateInfoEXT debugCreateInfo{};
     debugCreateInfo.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT;
     debugCreateInfo.messageSeverity =
@@ -224,25 +267,11 @@ bool VulkanRhiDevice::CreateInstance(const DeviceDesc& desc) {
         VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
     debugCreateInfo.pfnUserCallback = &VulkanRhiDevice::DebugUtilsCallback;
     debugCreateInfo.pUserData = this;
-
-    // Enable Synchronization Validation alongside Core Validation (ADR-0007).
-    const VkValidationFeatureEnableEXT validationEnables[] = {
-        VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT,
-    };
-    VkValidationFeaturesEXT validationFeatures{};
-    validationFeatures.sType = VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT;
-    validationFeatures.enabledValidationFeatureCount = 1u;
-    validationFeatures.pEnabledValidationFeatures = validationEnables;
-
-    void* pNextChain = nullptr;
-    if (validationEnabled_) {
-        validationFeatures.pNext = pNextChain;
-        pNextChain = &validationFeatures;
-    }
     if (debugUtilsEnabled_) {
         debugCreateInfo.pNext = pNextChain;
         pNextChain = &debugCreateInfo;
     }
+#endif
 
     VkInstanceCreateInfo createInfo{};
     createInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
@@ -263,6 +292,7 @@ bool VulkanRhiDevice::CreateInstance(const DeviceDesc& desc) {
 
     volkLoadInstanceOnly(instance_);
 
+#if defined(RENDERER_ENABLE_DEBUG_UTILS) && RENDERER_ENABLE_DEBUG_UTILS
     if (debugUtilsEnabled_ && vkCreateDebugUtilsMessengerEXT != nullptr) {
         if (vkCreateDebugUtilsMessengerEXT(instance_, &debugCreateInfo, nullptr, &debugMessenger_) != VK_SUCCESS) {
             EmitDiagnostic(
@@ -272,6 +302,7 @@ bool VulkanRhiDevice::CreateInstance(const DeviceDesc& desc) {
             debugMessenger_ = VK_NULL_HANDLE;
         }
     }
+#endif
 
     EmitDiagnostic(
         DiagnosticSubsystem::Rhi,
@@ -1432,7 +1463,12 @@ void VulkanRhiDevice::WaitTimeline(TimelineSemaphoreHandle handle, uint64_t valu
     info.semaphoreCount = 1u;
     info.pSemaphores = &sem;
     info.pValues = &value;
-    vkWaitSemaphores(device_, &info, UINT64_MAX);
+    const VkResult res = vkWaitSemaphores(device_, &info, UINT64_MAX);
+    if (res == VK_ERROR_DEVICE_LOST) {
+        ReportDeviceLost("vkWaitSemaphores");
+    } else if (res != VK_SUCCESS) {
+        EmitDiagnostic(DiagnosticSubsystem::Rhi, DiagnosticSeverity::Error, "vkWaitSemaphores failed");
+    }
 }
 
 bool VulkanRhiDevice::GetQueryPoolResults(
@@ -1562,14 +1598,26 @@ void VulkanRhiDevice::Submit(const SubmitInfo& submitInfo) {
     vkSubmit.signalSemaphoreInfoCount = static_cast<uint32_t>(signalInfos.size());
     vkSubmit.pSignalSemaphoreInfos = signalInfos.empty() ? nullptr : signalInfos.data();
 
-    if (vkQueueSubmit2(GetQueue(submitInfo.queue), 1u, &vkSubmit, VK_NULL_HANDLE) != VK_SUCCESS) {
+    for (const auto& s : submitInfo.signalTimelines) {
+        if (s.value > lastSubmittedTimelineValue_) {
+            lastSubmittedTimelineValue_ = s.value;
+        }
+    }
+
+    const VkResult res = vkQueueSubmit2(GetQueue(submitInfo.queue), 1u, &vkSubmit, VK_NULL_HANDLE);
+    if (res == VK_ERROR_DEVICE_LOST) {
+        ReportDeviceLost("vkQueueSubmit2");
+    } else if (res != VK_SUCCESS) {
         EmitDiagnostic(DiagnosticSubsystem::Rhi, DiagnosticSeverity::Error, "vkQueueSubmit2 failed");
     }
 }
 
 void VulkanRhiDevice::WaitIdle() {
     if (device_ != VK_NULL_HANDLE) {
-        vkDeviceWaitIdle(device_);
+        const VkResult res = vkDeviceWaitIdle(device_);
+        if (res == VK_ERROR_DEVICE_LOST) {
+            ReportDeviceLost("vkDeviceWaitIdle");
+        }
     }
 }
 

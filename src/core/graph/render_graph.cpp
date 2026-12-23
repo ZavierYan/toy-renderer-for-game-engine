@@ -1,4 +1,6 @@
 #include <renderer/graph/render_graph.hpp>
+#include <renderer/profiling/gpu_profiler.hpp>
+#include <renderer/profiling/profiler_hooks.hpp>
 
 #include <algorithm>
 #include <cassert>
@@ -950,8 +952,13 @@ void RenderGraph::DeduceBarriers() {
 void RenderGraph::ExecuteSinglePass(
     const PassNode& pass,
     uint32_t workerIndex,
-    rhi::RhiCommandList& cmd) const {
+    rhi::RhiCommandList& cmd,
+    GpuProfiler* profiler) const {
+    RENDERER_PROFILE_ZONE(pass.name);
     cmd.BeginDebugLabel(pass.name);
+
+    const uint32_t profileScope =
+        (profiler != nullptr) ? profiler->BeginPass(cmd, pass.name) : GpuProfiler::kInvalidScope;
 
     if (!pass.preBarriers.textureBarriers.empty() || !pass.preBarriers.bufferBarriers.empty()) {
         cmd.PipelineBarrier(pass.preBarriers);
@@ -1005,10 +1012,14 @@ void RenderGraph::ExecuteSinglePass(
         }
     }
 
+    if (profiler != nullptr && profileScope != GpuProfiler::kInvalidScope) {
+        profiler->EndPass(cmd, profileScope);
+    }
+
     cmd.EndDebugLabel();
 }
 
-void RenderGraph::Execute(rhi::RhiCommandList& cmd) {
+void RenderGraph::Execute(rhi::RhiCommandList& cmd, GpuProfiler* profiler) {
     if (!compiled_) {
         EmitDiagnostic(rhi::DiagnosticSeverity::Warn, "RenderGraph::Execute called before Compile()");
         return;
@@ -1017,7 +1028,7 @@ void RenderGraph::Execute(rhi::RhiCommandList& cmd) {
     // Dispatch single-command-list execution through the active TaskScheduler (1 item).
     scheduler_->ParallelFor(1u, [&](uint32_t, uint32_t workerIndex) {
         for (uint32_t passIndex : executionOrder_) {
-            ExecuteSinglePass(passes_[passIndex], workerIndex, cmd);
+            ExecuteSinglePass(passes_[passIndex], workerIndex, cmd, profiler);
         }
         if (!epilogueBarriers_.textureBarriers.empty() || !epilogueBarriers_.bufferBarriers.empty()) {
             cmd.PipelineBarrier(epilogueBarriers_);
@@ -1025,7 +1036,7 @@ void RenderGraph::Execute(rhi::RhiCommandList& cmd) {
     });
 }
 
-void RenderGraph::Execute(std::span<rhi::RhiCommandList*> workerCommandLists) {
+void RenderGraph::Execute(std::span<rhi::RhiCommandList*> workerCommandLists, GpuProfiler* profiler) {
     if (!compiled_) {
         EmitDiagnostic(rhi::DiagnosticSeverity::Warn, "RenderGraph::Execute called before Compile()");
         return;
@@ -1035,7 +1046,7 @@ void RenderGraph::Execute(std::span<rhi::RhiCommandList*> workerCommandLists) {
         return;
     }
     if (workerCommandLists.size() == 1u || scheduler_->GetWorkerCount() <= 1u) {
-        Execute(*workerCommandLists[0]);
+        Execute(*workerCommandLists[0], profiler);
         return;
     }
 
@@ -1049,7 +1060,7 @@ void RenderGraph::Execute(std::span<rhi::RhiCommandList*> workerCommandLists) {
                 ? workerCommandLists[itemIndex]
                 : workerCommandLists[workerIndex % cmdCount];
         assert(targetCmd != nullptr);
-        ExecuteSinglePass(passes_[executionOrder_[itemIndex]], workerIndex, *targetCmd);
+        ExecuteSinglePass(passes_[executionOrder_[itemIndex]], workerIndex, *targetCmd, nullptr);
     });
 
     if (!epilogueBarriers_.textureBarriers.empty() || !epilogueBarriers_.bufferBarriers.empty()) {
@@ -1218,6 +1229,17 @@ std::string RenderGraph::DumpDot() const {
 
     oss << "}\n";
     return oss.str();
+}
+
+std::string RenderGraph::FormatActivePassList() const {
+    std::string out;
+    for (size_t i = 0; i < executionOrder_.size(); ++i) {
+        if (i > 0u) {
+            out += ", ";
+        }
+        out += passes_[executionOrder_[i]].name;
+    }
+    return out;
 }
 
 void RenderGraph::EmitDiagnostic(rhi::DiagnosticSeverity severity, std::string_view message) const {

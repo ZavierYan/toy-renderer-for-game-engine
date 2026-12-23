@@ -18,6 +18,7 @@
 
 namespace renderer {
 
+class GpuProfiler;
 class RenderGraph;
 
 class RenderGraphContext {
@@ -141,11 +142,12 @@ public:
     // and deduces Synchronization2 barriers. Returns false if a cycle or invalid graph is detected.
     bool Compile();
 
-    // Executes all compiled passes onto a single Primary RhiCommandList.
-    void Execute(rhi::RhiCommandList& cmd);
+    // Executes all compiled passes onto a single Primary RhiCommandList, optionally
+    // instrumenting each pass with GpuProfiler timestamp scopes.
+    void Execute(rhi::RhiCommandList& cmd, GpuProfiler* profiler = nullptr);
 
     // Executes compiled passes using per-worker Primary RhiCommandLists via TaskScheduler.
-    void Execute(std::span<rhi::RhiCommandList*> workerCommandLists);
+    void Execute(std::span<rhi::RhiCommandList*> workerCommandLists, GpuProfiler* profiler = nullptr);
 
     [[nodiscard]] rhi::TextureHandle ResolveTexture(RGTextureHandle handle) const;
     [[nodiscard]] rhi::BufferHandle ResolveBuffer(RGBufferHandle handle) const;
@@ -161,6 +163,7 @@ public:
 
     [[nodiscard]] std::string DumpText() const;
     [[nodiscard]] std::string DumpDot() const;
+    [[nodiscard]] std::string FormatActivePassList() const;
 
 private:
     friend class PassBuilder;
@@ -301,7 +304,11 @@ private:
 
     void AllocateTransientResources();
     void DeduceBarriers();
-    void ExecuteSinglePass(const PassNode& pass, uint32_t workerIndex, rhi::RhiCommandList& cmd) const;
+    void ExecuteSinglePass(
+        const PassNode& pass,
+        uint32_t workerIndex,
+        rhi::RhiCommandList& cmd,
+        GpuProfiler* profiler = nullptr) const;
     void EmitDiagnostic(rhi::DiagnosticSeverity severity, std::string_view message) const;
 
     rhi::RhiDevice& device_;
