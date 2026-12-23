@@ -286,6 +286,9 @@ renderer_apply_warnings(renderer_rhi)
 # -----------------------------------------------------------------------------
 add_library(renderer_core STATIC
     src/core/renderer.cpp
+    src/core/graph/frame_arena.cpp
+    src/core/graph/pass_builder.cpp
+    src/core/graph/render_graph.cpp
 )
 
 target_include_directories(renderer_core
@@ -334,6 +337,7 @@ add_executable(renderer_tests
     tests/test_diagnostics.cpp
     tests/test_null_backend.cpp
     tests/test_isolation.cpp
+    tests/test_render_graph.cpp
 )
 
 target_link_libraries(renderer_tests
