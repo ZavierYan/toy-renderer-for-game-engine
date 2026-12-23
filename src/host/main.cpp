@@ -76,7 +76,7 @@ struct WindowState {
     double lastMouseX = 0.0;
     double lastMouseY = 0.0;
 
-    int pendingShaderMode = -1; // 0=Original PBR, 1=PBR Override, 2=StylizedToon, 3=DebugNormalUv
+    int pendingShaderMode = -1; // 1=Original PBR, 2=PBR Override, 3=StylizedToon, 4=DebugNormalUv
     bool manualHotReloadRequested = false;
     bool printProfileSnapshotRequested = false;
     bool dumpRenderGraphRequested = false;
@@ -101,14 +101,14 @@ void KeyCallback(GLFWwindow* window, int key, int /*scancode*/, int action, int 
     } else if (state != nullptr) {
         if (key == GLFW_KEY_R) {
             state->camera.Reset();
-        } else if (key == GLFW_KEY_0) {
-            state->pendingShaderMode = 0;
         } else if (key == GLFW_KEY_1) {
             state->pendingShaderMode = 1;
         } else if (key == GLFW_KEY_2) {
             state->pendingShaderMode = 2;
         } else if (key == GLFW_KEY_3) {
             state->pendingShaderMode = 3;
+        } else if (key == GLFW_KEY_4) {
+            state->pendingShaderMode = 4;
         } else if (key == GLFW_KEY_F5) {
             state->manualHotReloadRequested = true;
         } else if (key == GLFW_KEY_P) {
@@ -638,7 +638,7 @@ int main(int argc, char** argv) {
                         materialInstances.push_back(std::move(inst));
                     }
 
-                    // Whole-object override MaterialInstances for keys 1 / 2 / 3.
+                    // Whole-object override MaterialInstances for keys 2 / 3 / 4.
                     auto pbrOverrideInst = std::make_unique<renderer::MaterialInstance>(
                         *device,
                         pbrOpaqueMat,
@@ -724,7 +724,7 @@ int main(int argc, char** argv) {
                     renderer::FrameStats frameStats;
                     renderer::FrameProfileSnapshot lastSnapshot{};
 
-                    int activeShaderMode = 0;
+                    int activeShaderMode = 1;
                     const char* activeShaderLabel = "Original PBR";
                     auto updateWindowTitle = [&](const renderer::FrameProfileSnapshot& snap) {
                         std::ostringstream oss;
@@ -739,24 +739,24 @@ int main(int argc, char** argv) {
                     };
 
                     auto applyShaderMode = [&](int mode) {
-                        if (mode < 0 || mode > 3 || mode == activeShaderMode) {
+                        if (mode < 1 || mode > 4 || mode == activeShaderMode) {
                             return;
                         }
                         activeShaderMode = mode;
                         switch (mode) {
-                        case 0:
+                        case 1:
                             scene.SetGlobalOverrideMaterial(nullptr);
                             activeShaderLabel = "Original PBR";
                             break;
-                        case 1:
+                        case 2:
                             scene.SetGlobalOverrideMaterial(pbrOverrideInst.get());
                             activeShaderLabel = "PbrMetallicRoughness Override";
                             break;
-                        case 2:
+                        case 3:
                             scene.SetGlobalOverrideMaterial(toonOverrideInst.get());
                             activeShaderLabel = "StylizedToon";
                             break;
-                        case 3:
+                        case 4:
                             scene.SetGlobalOverrideMaterial(debugOverrideInst.get());
                             activeShaderLabel = "DebugNormalUv";
                             break;
@@ -835,17 +835,17 @@ int main(int argc, char** argv) {
                             (void)swapchain->Resize(windowState.width, windowState.height);
                         }
 
-                        // Exercise live 0/1/2/3 shader switching, valid+invalid F5 hot-reload,
+                        // Exercise live 1/2/3/4 shader switching, valid+invalid F5 hot-reload,
                         // P/G diagnostics, and continuous resize during smoke runs.
                         if (cli.smokeFrames >= 20u) {
                             if (renderedFrames == 10u) {
-                                windowState.pendingShaderMode = 1;
-                            } else if (renderedFrames == 14u) {
                                 windowState.pendingShaderMode = 2;
+                            } else if (renderedFrames == 14u) {
+                                windowState.pendingShaderMode = 3;
                             } else if (renderedFrames == 18u) {
                                 windowState.manualHotReloadRequested = true;
                             } else if (renderedFrames == 22u) {
-                                windowState.pendingShaderMode = 3;
+                                windowState.pendingShaderMode = 4;
                             } else if (renderedFrames == 26u && !smokeTempShaderPath.empty()) {
                                 // Inject syntax error into temp probe shader, verify safe fallback (no crash).
                                 {
@@ -876,7 +876,7 @@ int main(int argc, char** argv) {
                             } else if (renderedFrames == 26u) {
                                 windowState.manualHotReloadRequested = true;
                             } else if (renderedFrames == 30u) {
-                                windowState.pendingShaderMode = 0;
+                                windowState.pendingShaderMode = 1;
                             } else if (renderedFrames == 34u) {
                                 windowState.printProfileSnapshotRequested = true;
                                 windowState.dumpRenderGraphRequested = true;
