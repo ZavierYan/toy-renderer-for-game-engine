@@ -250,12 +250,12 @@ TEST_CASE("RenderGraph auto-wraps passes with Debug Labels and GpuProfiler scope
 
     auto cmdPool = device.CreateCommandPool(QueueType::Graphics);
     const TimelineSemaphoreHandle timeline = device.CreateTimelineSemaphore(0u);
-    const TextureHandle backbuffer = device.CreateTexture(TextureDesc{
+    const TextureHandle swapchainImage = device.CreateTexture(TextureDesc{
         .width = 128u,
         .height = 128u,
         .format = Format::B8G8R8A8_SRGB,
         .usage = TextureUsageFlags::ColorAttachment,
-        .debugName = "SwapchainBackbuffer",
+        .debugName = "SwapchainImage",
     });
 
     {
@@ -281,7 +281,7 @@ TEST_CASE("RenderGraph auto-wraps passes with Debug Labels and GpuProfiler scope
                 .debugName = "SceneColorHDR",
             });
             const RGTextureHandle swap = graph.ImportTexture(
-                backbuffer,
+                swapchainImage,
                 TextureDesc{
                     .width = 128u,
                     .height = 128u,
@@ -373,7 +373,7 @@ TEST_CASE("RenderGraph auto-wraps passes with Debug Labels and GpuProfiler scope
         CHECK(summary.find("FrameProfileSnapshot") != std::string::npos);
     }
 
-    device.DestroyTexture(backbuffer);
+    device.DestroyTexture(swapchainImage);
     device.DestroyTimelineSemaphore(timeline);
     CHECK(device.GetLiveResourceCount() == 0u);
 }

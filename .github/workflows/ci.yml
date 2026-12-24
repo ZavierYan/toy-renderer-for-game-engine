@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+jobs:
+  build-and-test-windows:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        tier: [Debug, Release]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Vulkan SDK (with bundled Slang)
+        uses: humbletim/install-vulkan-sdk@v1.2.1
+        with:
+          version: 1.4.304.0
+          components: com.lunarg.vulkan.sdl2,com.lunarg.vulkan.slang
+          cache: true
+
+      - name: Setup MSVC environment
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Configure (${{ matrix.tier }})
+        shell: pwsh
+        run: |
+          chcp 65001 > $null
+          cmake --preset ${{ matrix.tier }} -DCMAKE_C_FLAGS_INIT=/utf-8 -DCMAKE_CXX_FLAGS_INIT=/utf-8
+
+      - name: Build (${{ matrix.tier }})
+        shell: pwsh
+        run: cmake --build --preset ${{ matrix.tier }}
+
+      - name: Test (${{ matrix.tier }})
+        shell: pwsh
+        run: ctest --preset ${{ matrix.tier }} --output-on-failure
+
+      - name: Mechanical standards check
+        if: matrix.tier == 'Debug'
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/check.ps1 -LintOnly

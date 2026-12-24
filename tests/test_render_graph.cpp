@@ -242,7 +242,7 @@ TEST_CASE("RenderGraph culls unreachable dead passes and executes live passes in
         .height = 720,
         .format = Format::B8G8R8A8_SRGB,
         .usage = TextureUsageFlags::ColorAttachment,
-        .debugName = "SwapchainBackbuffer",
+        .debugName = "SwapchainImage",
     });
 
     {
@@ -256,7 +256,7 @@ TEST_CASE("RenderGraph culls unreachable dead passes and executes live passes in
                 .height = 720,
                 .format = Format::B8G8R8A8_SRGB,
                 .usage = TextureUsageFlags::ColorAttachment,
-                .debugName = "SwapchainBackbuffer",
+                .debugName = "SwapchainImage",
             },
             ResourceState::Undefined,
             ResourceState::Present);
@@ -300,7 +300,7 @@ TEST_CASE("RenderGraph culls unreachable dead passes and executes live passes in
                 executionLog.emplace_back("DeadConsumer");
             });
 
-        // Live chain feeding ImportedResource: ProducerA -> ConsumerOutput (writes SwapchainBackbuffer).
+        // Live chain feeding ImportedResource: ProducerA -> ConsumerOutput (writes SwapchainImage).
         struct ColorPassData {
             RGTextureHandle color{};
         };
@@ -396,7 +396,7 @@ TEST_CASE("RenderGraph deduces Synchronization2 barriers for Color, Depth, Compu
         .height = 720,
         .format = Format::B8G8R8A8_SRGB,
         .usage = TextureUsageFlags::ColorAttachment,
-        .debugName = "SwapchainBackbuffer",
+        .debugName = "SwapchainImage",
     });
 
     {
@@ -409,7 +409,7 @@ TEST_CASE("RenderGraph deduces Synchronization2 barriers for Color, Depth, Compu
                 .height = 720,
                 .format = Format::B8G8R8A8_SRGB,
                 .usage = TextureUsageFlags::ColorAttachment,
-                .debugName = "SwapchainBackbuffer",
+                .debugName = "SwapchainImage",
             },
             ResourceState::Undefined,
             ResourceState::Present);
@@ -471,7 +471,7 @@ TEST_CASE("RenderGraph deduces Synchronization2 barriers for Color, Depth, Compu
         struct PostPassData {
             RGTextureHandle colorIn{};
             RGTextureHandle depthIn{};
-            RGTextureHandle backbuffer{};
+            RGTextureHandle swapchainImage{};
         };
         graph.AddPass<PostPassData>(
             "PostProcessPass",
@@ -481,7 +481,7 @@ TEST_CASE("RenderGraph deduces Synchronization2 barriers for Color, Depth, Compu
                 data.depthIn = builder.SetDepthAttachment(
                     mainPass.sceneDepth,
                     RGDepthAttachmentDesc{.loadOp = LoadOp::Load, .storeOp = StoreOp::DontCare, .readOnly = true});
-                data.backbuffer = builder.SetColorAttachment(swapchainRG);
+                data.swapchainImage = builder.SetColorAttachment(swapchainRG);
             },
             [](const PostPassData&, const RenderGraphContext&, RhiCommandList& cmd) { cmd.Draw(3, 1, 0, 0); });
 
@@ -527,7 +527,7 @@ TEST_CASE("RenderGraph deduces Synchronization2 barriers for Color, Depth, Compu
         // Pass 2 pre:
         // - SceneColorHDR: ColorAttachment -> ShaderRead
         // - SceneDepth: DepthStencilWrite -> DepthStencilRead
-        // - SwapchainBackbuffer: Undefined (initialState) -> ColorAttachment
+        // - SwapchainImage: Undefined (initialState) -> ColorAttachment
         REQUIRE(recordedBarriers[2].textureBarriers.size() == 3u);
         CHECK(recordedBarriers[2].textureBarriers[0].beforeState == ResourceState::ColorAttachment);
         CHECK(recordedBarriers[2].textureBarriers[0].afterState == ResourceState::ShaderRead);
@@ -537,7 +537,7 @@ TEST_CASE("RenderGraph deduces Synchronization2 barriers for Color, Depth, Compu
         CHECK(recordedBarriers[2].textureBarriers[2].beforeState == ResourceState::Undefined);
         CHECK(recordedBarriers[2].textureBarriers[2].afterState == ResourceState::ColorAttachment);
 
-        // Epilogue: SwapchainBackbuffer ColorAttachment -> Present (finalState contract)
+        // Epilogue: SwapchainImage ColorAttachment -> Present (finalState contract)
         REQUIRE(recordedBarriers[3].textureBarriers.size() == 1u);
         CHECK(recordedBarriers[3].textureBarriers[0].texture == swapchainTex);
         CHECK(recordedBarriers[3].textureBarriers[0].beforeState == ResourceState::ColorAttachment);
@@ -852,7 +852,7 @@ TEST_CASE("RenderGraph exports readable text and Graphviz DOT diagnostics and us
         .height = 720,
         .format = Format::B8G8R8A8_SRGB,
         .usage = TextureUsageFlags::ColorAttachment,
-        .debugName = "SwapchainBackbuffer",
+        .debugName = "SwapchainImage",
     });
 
     {
@@ -871,7 +871,7 @@ TEST_CASE("RenderGraph exports readable text and Graphviz DOT diagnostics and us
                 .height = 720,
                 .format = Format::B8G8R8A8_SRGB,
                 .usage = TextureUsageFlags::ColorAttachment,
-                .debugName = "SwapchainBackbuffer",
+                .debugName = "SwapchainImage",
             },
             ResourceState::Undefined,
             ResourceState::Present);
